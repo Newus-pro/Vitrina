@@ -508,6 +508,7 @@ let ADMIN_EVENTS = [];
 let formDraftImages = []; // imagens (URLs já enviadas) do produto em edição
 let formDraftUploading = false;
 let logoDraftUrl = null; // URL da logo (já enviada) em edição na tela de Personalização
+let pixPollInterval = null; // intervalo de checagem automática do pagamento Pix (Mercado Pago)
 
 const GRADS = ['g0','g1','g2','g3','g4','g5'];
 function hashStr(s){ let h=0; for(let i=0;i<String(s).length;i++){h=(h*31+String(s).charCodeAt(i))|0;} return Math.abs(h); }
@@ -842,7 +843,8 @@ let uiFilters = { q:'', cat:'all', sort:'default', favOnly:false };
 let prodFilters = { q:'', cat:'all', status:'all' };
 
 function navigate(path){ location.hash = '#' + path; }
-function currentPath(){ return (location.hash.slice(1) || '/'); }
+function currentPath(){ const h = location.hash.slice(1) || '/'; return h.split('?')[0]; }
+function currentQuery(){ const h = location.hash.slice(1) || '/'; const i = h.indexOf('?'); return new URLSearchParams(i===-1 ? '' : h.slice(i+1)); }
 function mount(html){ document.getElementById('app').innerHTML = html; }
 
 const ROUTES = [
@@ -1267,6 +1269,11 @@ function renderCheckoutPaymentPanel(slug){
     el.innerHTML = `<div class="card" style="padding:12px 14px;margin:10px 0;background:var(--surface-alt);border-color:transparent;font-size:.82rem;color:var(--text-muted);">💳 O pagamento com ${esc(method)} é feito diretamente com a loja na entrega ou retirada.</div>`;
     return;
   }
+  if(store.mp_enabled){
+    const total = cartTotal(slug, PUBLIC_PRODS);
+    el.innerHTML = `<div class="card" style="padding:12px 14px;margin:10px 0;background:var(--accent-soft);border-color:transparent;font-size:.82rem;color:var(--accent-strong);font-weight:600;">⚡ Pagamento automático via Pix: ao finalizar, vamos gerar um código Pix exclusivo do seu pedido de ${fmtBRL(total)} — assim que você pagar, a loja já recebe a confirmação automaticamente.</div>`;
+    return;
+  }
   if(!store.pix_key){
     el.innerHTML = `<div class="card" style="padding:12px 14px;margin:10px 0;background:var(--surface-alt);border-color:transparent;font-size:.82rem;color:var(--text-muted);">Esta loja ainda não configurou uma chave Pix. Finalize o pedido e combine o pagamento diretamente pelo WhatsApp.</div>`;
     return;
@@ -1304,6 +1311,82 @@ async function doCheckout(slug){
   window.open(url, '_blank', 'noopener');
   toast('Pedido enviado! Abrindo o WhatsApp…', 'success');
   navigate('/loja/'+slug);
+}
+
+async function doCheckoutPixAutomatico(slug){
+  const store = PUBLIC_STORE;
+  const prods = PUBLIC_PRODS;
+  const cart = getCart(slug);
+  if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
+  const name = $('#ck-name') ? $('#ck-name').value : '';
+  const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
+  const notes = $('#ck-notes') ? $('#ck-notes').value : '';
+  const total = cartTotal(slug, prods);
+  const msg = buildWhatsAppMessage(store, prods, cart, name, delivery, notes, 'PIX');
+  const waUrl = `https://wa.me/${(store.whatsapp||'').replace(/\D/g,'')}?text=${encodeURIComponent(msg)}`;
+  const btn = $('[data-action="checkout-whatsapp"]');
+  if(btn){ btn.disabled = true; btn.textContent = 'Gerando código Pix…'; }
+  try{
+    const {data: order, error: insErr} = await sb.from('orders').insert({
+      store_id: store.id, customer_name: name||'Não informado', delivery, notes, payment_method: 'PIX',
+      items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
+      total, status:'Novo'
+    }).select().single();
+    if(insErr) throw insErr;
+    dbLogEvent(store.id, 'whatsapp_click', null);
+    const {data: charge, error: fnErr} = await sb.functions.invoke('create-pix-charge', {body:{order_id: order.id}});
+    if(fnErr || !charge || charge.error){
+      // Não bloqueia o cliente: o pedido já existe, segue pelo WhatsApp tradicional.
+      clearCart(slug);
+      window.open(waUrl, '_blank', 'noopener');
+      toast('Pedido enviado! Abrindo o WhatsApp…', 'success');
+      navigate('/loja/'+slug);
+      return;
+    }
+    clearCart(slug);
+    viewCart(slug);
+    pixWaitModal({orderId: order.id, total, qrCode: charge.qr_code, qrImage: charge.qr_code_base64, waUrl, slug});
+  }catch(e){
+    console.error('Falha ao gerar pagamento Pix automático:', e);
+    toast(friendlyError(e), 'error');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '💬 Finalizar pedido pelo WhatsApp'; }
+  }
+}
+
+function pixWaitModal({orderId, total, qrCode, qrImage, waUrl, slug}){
+  if(pixPollInterval){ clearInterval(pixPollInterval); pixPollInterval = null; }
+  document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal-overlay" data-action="modal-close-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" style="max-width:380px;">
+        <h3>📱 Pague ${fmtBRL(total)} via Pix</h3>
+        <p style="color:var(--text-muted);font-size:.85rem;">Escaneie o QR Code ou copie o código abaixo. A confirmação é automática — não feche esta janela.</p>
+        ${qrImage ? `<img src="data:image/png;base64,${qrImage}" alt="QR Code Pix" style="display:block;margin:12px auto;max-width:200px;width:100%;border-radius:8px;">` : ''}
+        <textarea id="ck-pix-wait-code" readonly style="font-family:var(--font-mono);font-size:.72rem;min-height:70px;background:var(--surface-alt);width:100%;" onclick="this.select()">${esc(qrCode||'')}</textarea>
+        <button type="button" class="btn btn-outline btn-sm btn-block" style="margin-top:8px;" data-action="copy-pix-wait-code">Copiar código Pix (copia e cola)</button>
+        <p id="pix-wait-status" style="text-align:center;font-size:.8rem;color:var(--text-muted);margin-top:14px;">⏳ Aguardando confirmação do pagamento…</p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-action="pix-cancel-wait">Fechar</button>
+          <button class="btn btn-outline" data-action="pix-finalize-anyway" data-slug="${esc(slug)}" data-url="${esc(waUrl)}">Avisar a loja pelo WhatsApp</button>
+        </div>
+      </div>
+    </div>`);
+  let attempts = 0;
+  pixPollInterval = setInterval(async ()=>{
+    attempts++;
+    if(attempts > 150){ clearInterval(pixPollInterval); pixPollInterval = null; return; }
+    try{
+      const {data, error} = await sb.functions.invoke('check-pix-status', {body:{order_id: orderId}});
+      if(error || !data) return;
+      if(data.payment_status === 'Pago'){
+        clearInterval(pixPollInterval); pixPollInterval = null;
+        const statusEl = $('#pix-wait-status');
+        if(statusEl) statusEl.textContent = '✅ Pagamento confirmado! Redirecionando…';
+        toast('Pagamento confirmado! 🎉', 'success');
+        setTimeout(()=>{ closeModal(); window.open(waUrl, '_blank', 'noopener'); navigate('/loja/'+slug); }, 1400);
+      }
+    }catch(e){ /* tentaremos de novo no próximo ciclo */ }
+  }, 4000);
 }
 
 /* ---------------- AUTENTICAÇÃO: LOGIN / CADASTRO / RECUPERAÇÃO ---------------- */
@@ -1765,7 +1848,7 @@ function categoryModal(cat){
       </div>
     </div>`);
 }
-function closeModal(){ const m=$('.modal-overlay'); if(m) m.remove(); }
+function closeModal(){ const m=$('.modal-overlay'); if(m) m.remove(); if(pixPollInterval){ clearInterval(pixPollInterval); pixPollInterval = null; } }
 function confirmModal(title, desc, onConfirm){
   document.body.insertAdjacentHTML('beforeend', `
     <div class="modal-overlay" data-action="modal-close-bg">
@@ -1906,6 +1989,9 @@ async function viewAdminAnalytics(){
 /* ---------------- CONFIGURAÇÕES DA LOJA ---------------- */
 function viewAdminSettings(){
   const c = MY_STORE;
+  const q = currentQuery();
+  if(q.get('mp')==='connected'){ toast('Mercado Pago conectado com sucesso! ✅', 'success'); history.replaceState(null, '', location.pathname+location.search+'#/admin/configuracoes'); }
+  else if(q.get('mp')==='error'){ toast('Não consegui conectar o Mercado Pago agora (' + (q.get('mp_detail')||'erro') + '). Tente novamente.', 'error'); history.replaceState(null, '', location.pathname+location.search+'#/admin/configuracoes'); }
   adminShell('configuracoes', 'Configurações da loja', `
     <form data-action="form-settings">
       <div class="form-grid">
@@ -1942,6 +2028,18 @@ function viewAdminSettings(){
       </div>
       <button type="submit" class="btn btn-primary" id="cf-submit">Salvar configurações</button>
     </form>
+    <div class="card form-section" style="margin-top:18px;">
+      <h3>Pagamento Pix automático (Mercado Pago)</h3>
+      ${c.mp_enabled ? `
+        <div class="switch-row">
+          <div><div class="lbl">✅ Sua conta Mercado Pago está conectada</div><div class="desc">O Pix do checkout é gerado na sua própria conta e confirmado automaticamente assim que o cliente pagar.</div></div>
+          <button type="button" class="btn btn-outline btn-sm" data-action="mp-disconnect">Desconectar</button>
+        </div>
+      ` : `
+        <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:12px;">Conecte a conta Mercado Pago da sua loja para gerar um Pix exclusivo por pedido e confirmar o pagamento automaticamente — o dinheiro cai direto na sua própria conta, sem passar por ninguém.</p>
+        <button type="button" class="btn btn-primary btn-sm" id="mp-connect-btn" data-action="mp-connect">🔗 Conectar Mercado Pago</button>
+      `}
+    </div>
     <div class="card form-section" style="margin-top:18px;">
       <h3>Link do seu catálogo</h3>
       <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:10px;">Compartilhe este link no Instagram e WhatsApp:</p>
@@ -2050,12 +2148,29 @@ document.addEventListener('click', function(e){
     case 'cart-qty-dec': { const cart=getCart(slug); const l=cart.find(x=>x.id===id); if(l){ if(l.qty<=1){ removeFromCart(slug,id); } else { setCartQty(slug, PUBLIC_PRODS, id, l.qty-1); } viewCart(slug); } break; }
     case 'cart-qty-inc': { const cart=getCart(slug); const l=cart.find(x=>x.id===id); if(l){ setCartQty(slug, PUBLIC_PRODS, id, l.qty+1); viewCart(slug); } break; }
     case 'cart-remove': removeFromCart(slug, id); viewCart(slug); break;
-    case 'checkout-whatsapp': doCheckout(slug); break;
+    case 'checkout-whatsapp': {
+      const method = ($('input[name="payment"]:checked')||{}).value || 'PIX';
+      if(method==='PIX' && PUBLIC_STORE && PUBLIC_STORE.mp_enabled){ doCheckoutPixAutomatico(slug); } else { doCheckout(slug); }
+      break;
+    }
     case 'copy-pix-code': {
       const ta = $('#ck-pix-code');
       if(ta){ ta.select(); if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(ta.value).then(()=>toast('Código Pix copiado!', 'success')).catch(()=>toast('Não consegui copiar automaticamente — o código já está selecionado, use Ctrl+C.', 'info')); } else { toast('Código selecionado — use Ctrl+C para copiar.', 'info'); } }
       break;
     }
+    case 'copy-pix-wait-code': {
+      const ta = $('#ck-pix-wait-code');
+      if(ta){ ta.select(); if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(ta.value).then(()=>toast('Código Pix copiado!', 'success')).catch(()=>toast('Não consegui copiar automaticamente — o código já está selecionado, use Ctrl+C.', 'info')); } else { toast('Código selecionado — use Ctrl+C para copiar.', 'info'); } }
+      break;
+    }
+    case 'pix-finalize-anyway': {
+      const waUrl = t.dataset.url;
+      closeModal();
+      if(waUrl) window.open(waUrl, '_blank', 'noopener');
+      navigate('/loja/'+slug);
+      break;
+    }
+    case 'pix-cancel-wait': closeModal(); break;
 
     case 'admin-logout': authSignOut().then(()=>{ MY_STORE=null; navigate('/admin/login'); }); break;
     case 'toggle-sidebar': $('#admin-sidebar').classList.toggle('open'); break;
@@ -2108,6 +2223,29 @@ document.addEventListener('click', function(e){
       const val = t.classList.contains('on');
       dbUpdateStore(MY_STORE.id, {auto_hide_out_of_stock: val}).then(updated=>{ MY_STORE.auto_hide_out_of_stock = updated.auto_hide_out_of_stock; toast('Preferência atualizada.', 'success'); })
         .catch(err=>{ t.classList.toggle('on'); toast(friendlyError(err), 'error'); });
+      break;
+    }
+    case 'mp-connect': {
+      t.disabled = true; t.textContent = 'Conectando…';
+      sb.functions.invoke('mp-oauth-start', {body:{}}).then(({data, error})=>{
+        if(error || !data || data.error || !data.auth_url){
+          t.disabled = false; t.textContent = '🔗 Conectar Mercado Pago';
+          toast((data && data.error) || 'Não consegui iniciar a conexão com o Mercado Pago.', 'error');
+          return;
+        }
+        location.href = data.auth_url;
+      }).catch(err=>{ t.disabled = false; t.textContent = '🔗 Conectar Mercado Pago'; toast(friendlyError(err), 'error'); });
+      break;
+    }
+    case 'mp-disconnect': {
+      confirmModal('Desconectar Mercado Pago?', 'O Pix automático deixará de funcionar até você conectar novamente.', ()=>{
+        sb.functions.invoke('mp-oauth-disconnect', {body:{}}).then(({data, error})=>{
+          if(error){ toast(friendlyError(error), 'error'); return; }
+          MY_STORE.mp_enabled = false;
+          toast('Mercado Pago desconectado.', 'info');
+          viewAdminSettings();
+        }).catch(err=>toast(friendlyError(err), 'error'));
+      });
       break;
     }
   }
