@@ -774,7 +774,44 @@ function toggleFav(slug, id){
 }
 
 /* ---------------- MENSAGEM WHATSAPP ---------------- */
-function buildWhatsAppMessage(store, prods, cart, customerName, delivery, notes){
+/* ---------------- GERAÇÃO DE CÓDIGO PIX (copia e cola / BR Code) ---------------- */
+function crc16ccitt(str){
+  let crc = 0xFFFF;
+  for(let i=0;i<str.length;i++){
+    crc ^= (str.charCodeAt(i) << 8);
+    for(let j=0;j<8;j++){
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xFFFF : (crc << 1) & 0xFFFF;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4,'0');
+}
+function pixField(id, value){
+  const v = String(value);
+  return id + v.length.toString().padStart(2,'0') + v;
+}
+function stripAccents(s){
+  return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+}
+function buildPixPayload({key, merchantName, merchantCity, amount, txid}){
+  const name = stripAccents(merchantName||'').toUpperCase().replace(/[^A-Z0-9 ]/g,'').trim().slice(0,25) || 'LOJA';
+  const city = stripAccents(merchantCity||'').toUpperCase().replace(/[^A-Z0-9 ]/g,'').trim().slice(0,15) || 'BRASIL';
+  const tx = String(txid||'***').replace(/[^A-Za-z0-9]/g,'').slice(0,25) || '***';
+  const merchantAccountInfo = pixField('00','BR.GOV.BCB.PIX') + pixField('01', String(key||'').trim());
+  let payload =
+    pixField('00','01') +
+    pixField('26', merchantAccountInfo) +
+    pixField('52','0000') +
+    pixField('53','986') +
+    (amount!=null ? pixField('54', Number(amount).toFixed(2)) : '') +
+    pixField('58','BR') +
+    pixField('59', name) +
+    pixField('60', city) +
+    pixField('62', pixField('05', tx));
+  payload += '6304';
+  return payload + crc16ccitt(payload);
+}
+
+function buildWhatsAppMessage(store, prods, cart, customerName, delivery, notes, paymentMethod){
   const lines = [];
   lines.push('Olá! Gostaria de realizar o seguinte pedido:');
   lines.push('');
@@ -794,6 +831,7 @@ function buildWhatsAppMessage(store, prods, cart, customerName, delivery, notes)
   });
   lines.push('');
   lines.push(`💰 *Valor total do pedido:* ${fmtBRL(cartTotal(store.slug, prods))}`);
+  lines.push(`Forma de pagamento: ${paymentMethod || 'Não informado'}`);
   lines.push(`Forma de recebimento: ${delivery || 'Não informado'}`);
   lines.push(`Observações: ${notes && notes.trim() ? notes.trim() : 'Nenhuma observação.'}`);
   return lines.join('\n');
@@ -1193,16 +1231,53 @@ async function viewCart(slug){
                 <label class="radio-pill"><input type="radio" name="delivery" value="A combinar">A combinar</label>
               </div>
             </div>
+            <div class="field-group"><label>Forma de pagamento</label>
+              <div class="radio-row">
+                <label class="radio-pill selected"><input type="radio" name="payment" value="PIX" checked>Pix</label>
+                <label class="radio-pill"><input type="radio" name="payment" value="Cartão de débito">Cartão de débito</label>
+                <label class="radio-pill"><input type="radio" name="payment" value="Cartão de crédito">Cartão de crédito</label>
+              </div>
+            </div>
+            <div id="ck-payment-panel"></div>
             <div class="field-group"><label for="ck-notes">Observações (opcional)</label><textarea id="ck-notes" placeholder="Ex.: horário preferido, embalagem para presente…"></textarea></div>
             <button class="btn btn-primary btn-block" style="margin-top:18px;" data-action="checkout-whatsapp" data-slug="${slug}">💬 Finalizar pedido pelo WhatsApp</button>
           </div>
         </div>`}
       </main>
       ${mobileTabbar(slug,'carrinho')}`);
-    $all('.radio-pill').forEach(el=>{ el.addEventListener('click', ()=>{ $all('.radio-pill').forEach(x=>x.classList.remove('selected')); el.classList.add('selected'); }); });
+    $all('.radio-pill').forEach(el=>{
+      const input = el.querySelector('input');
+      el.addEventListener('click', ()=>{
+        $all('.radio-pill').forEach(x=>{ if(x.querySelector('input').name===input.name) x.classList.remove('selected'); });
+        el.classList.add('selected');
+        if(input.name==='payment') renderCheckoutPaymentPanel(slug);
+      });
+    });
+    if(lines.length) renderCheckoutPaymentPanel(slug);
   }catch(e){
     mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar o carrinho</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`);
   }
+}
+function renderCheckoutPaymentPanel(slug){
+  const el = document.getElementById('ck-payment-panel');
+  if(!el) return;
+  const method = ($('input[name="payment"]:checked')||{}).value || 'PIX';
+  const store = PUBLIC_STORE;
+  if(method!=='PIX'){
+    el.innerHTML = `<div class="card" style="padding:12px 14px;margin:10px 0;background:var(--surface-alt);border-color:transparent;font-size:.82rem;color:var(--text-muted);">💳 O pagamento com ${esc(method)} é feito diretamente com a loja na entrega ou retirada.</div>`;
+    return;
+  }
+  if(!store.pix_key){
+    el.innerHTML = `<div class="card" style="padding:12px 14px;margin:10px 0;background:var(--surface-alt);border-color:transparent;font-size:.82rem;color:var(--text-muted);">Esta loja ainda não configurou uma chave Pix. Finalize o pedido e combine o pagamento diretamente pelo WhatsApp.</div>`;
+    return;
+  }
+  const total = cartTotal(slug, PUBLIC_PRODS);
+  const payload = buildPixPayload({key:store.pix_key, merchantName:store.pix_receiver_name||store.name, merchantCity:store.pix_receiver_city||'BRASIL', amount:total});
+  el.innerHTML = `<div class="card" style="padding:14px;margin:10px 0;background:var(--accent-soft);border-color:transparent;">
+    <p style="font-size:.82rem;color:var(--accent-strong);font-weight:600;margin-bottom:8px;">📱 Pague ${fmtBRL(total)} via Pix e envie o comprovante pelo WhatsApp ao finalizar</p>
+    <textarea id="ck-pix-code" readonly style="font-family:var(--font-mono);font-size:.72rem;min-height:70px;background:var(--surface);" onclick="this.select()">${esc(payload)}</textarea>
+    <button type="button" class="btn btn-outline btn-sm" style="margin-top:8px;" data-action="copy-pix-code">Copiar código Pix (copia e cola)</button>
+  </div>`;
 }
 
 async function doCheckout(slug){
@@ -1212,13 +1287,14 @@ async function doCheckout(slug){
   if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
   const name = $('#ck-name') ? $('#ck-name').value : '';
   const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
+  const paymentMethod = ($('input[name="payment"]:checked')||{}).value || 'PIX';
   const notes = $('#ck-notes') ? $('#ck-notes').value : '';
   const total = cartTotal(slug, prods);
-  const msg = buildWhatsAppMessage(store, prods, cart, name, delivery, notes);
+  const msg = buildWhatsAppMessage(store, prods, cart, name, delivery, notes, paymentMethod);
   const url = `https://wa.me/${(store.whatsapp||'').replace(/\D/g,'')}?text=${encodeURIComponent(msg)}`;
   try{
     await dbCreateOrder({
-      store_id: store.id, customer_name: name||'Não informado', delivery, notes,
+      store_id: store.id, customer_name: name||'Não informado', delivery, notes, payment_method: paymentMethod,
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
     });
@@ -1449,6 +1525,9 @@ async function viewAdminDashboard(){
     const totalEstimado = orders.reduce((s,o)=>s+Number(o.total),0);
     const ticketMedio = orders.length ? totalEstimado/orders.length : 0;
     const whatsappClicks = events.filter(e=>e.event_type==='whatsapp_click').length;
+    const pedidosPagos = orders.filter(o=>(o.payment_status||'Pendente')==='Pago').length;
+    const pendentesPagamento = orders.filter(o=>(o.payment_status||'Pendente')!=='Pago' && o.status!=='Cancelado').length;
+    const pendentesEntrega = orders.filter(o=>(o.payment_status||'Pendente')==='Pago' && o.status!=='Concluído' && o.status!=='Cancelado').length;
 
     const cartAddsCount = {};
     events.filter(e=>e.event_type==='cart_add' && e.product_id).forEach(e=>{ cartAddsCount[e.product_id]=(cartAddsCount[e.product_id]||0)+1; });
@@ -1472,6 +1551,9 @@ async function viewAdminDashboard(){
         <div class="card kpi-card"><span class="kpi-label">Total estimado</span><span class="kpi-value tnum">${fmtBRL(totalEstimado)}</span><span class="kpi-sub">soma dos pedidos enviados</span></div>
         <div class="card kpi-card"><span class="kpi-label">Ticket médio</span><span class="kpi-value tnum">${fmtBRL(ticketMedio)}</span><span class="kpi-sub">por pedido</span></div>
         <div class="card kpi-card"><span class="kpi-label">Acessos ao catálogo</span><span class="kpi-value tnum">${visits}</span><span class="kpi-sub">${whatsappClicks} cliques no WhatsApp</span></div>
+        <div class="card kpi-card"><span class="kpi-label">Pedidos pagos</span><span class="kpi-value tnum" style="color:var(--success);">${pedidosPagos}</span><span class="kpi-sub">pagamento confirmado</span></div>
+        <div class="card kpi-card"><span class="kpi-label">Pendentes de pagamento</span><span class="kpi-value tnum" style="color:var(--warning);">${pendentesPagamento}</span><span class="kpi-sub">aguardando confirmação</span></div>
+        <div class="card kpi-card"><span class="kpi-label">Pendentes de entrega</span><span class="kpi-value tnum" style="color:var(--accent-2);">${pendentesEntrega}</span><span class="kpi-sub">pagos, aguardando entrega</span></div>
       </div>
       <div class="panel-grid">
         <div class="card panel"><h3>Produtos mais adicionados ao carrinho</h3><p class="panel-sub">Desde a criação da loja</p>
@@ -1742,7 +1824,8 @@ const PAYMENT_STATUS_COLOR = {Pendente:'badge-warning', Pago:'badge-success'};
 async function viewAdminOrders(){
   viewLoadingFull();
   try{
-    ADMIN_ORDERS = await dbGetOrders(MY_STORE.id);
+    const [orders, prods] = await Promise.all([dbGetOrders(MY_STORE.id), dbGetProducts(MY_STORE.id)]);
+    ADMIN_ORDERS = orders; ADMIN_PRODS = prods;
     renderAdminOrders();
   }catch(e){ mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar os pedidos</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`); }
 }
@@ -1836,6 +1919,24 @@ function viewAdminSettings(){
             <div><label for="cf-email">E-mail</label><input id="cf-email" type="email" value="${esc(c.email||'')}"></div>
             <div><label for="cf-insta">Instagram</label><input id="cf-insta" value="${esc(c.instagram||'')}"></div>
             <div><label for="cf-addr">Endereço (opcional)</label><input id="cf-addr" value="${esc(c.address||'')}"></div>
+          </div>
+        </div>
+        <div class="card form-section full" style="grid-column:1/-1;">
+          <h3>Pix para recebimento</h3>
+          <p style="font-size:.78rem;color:var(--text-faint);margin-top:-8px;margin-bottom:12px;">Preenchendo esses dados, o cliente vê um código Pix "copia e cola" já com o valor do pedido na hora de finalizar a compra.</p>
+          <div class="form-grid">
+            <div><label for="cf-pix-type">Tipo de chave</label>
+              <select id="cf-pix-type">
+                <option value="cpf" ${c.pix_key_type==='cpf'?'selected':''}>CPF</option>
+                <option value="cnpj" ${c.pix_key_type==='cnpj'?'selected':''}>CNPJ</option>
+                <option value="email" ${c.pix_key_type==='email'?'selected':''}>E-mail</option>
+                <option value="telefone" ${c.pix_key_type==='telefone'?'selected':''}>Telefone</option>
+                <option value="aleatoria" ${c.pix_key_type==='aleatoria'?'selected':''}>Chave aleatória</option>
+              </select>
+            </div>
+            <div><label for="cf-pix-key">Chave Pix</label><input id="cf-pix-key" value="${esc(c.pix_key||'')}" placeholder="CPF, e-mail, telefone ou chave aleatória"></div>
+            <div><label for="cf-pix-name">Nome do recebedor (como está no banco)</label><input id="cf-pix-name" value="${esc(c.pix_receiver_name||'')}" maxlength="25" placeholder="Ex.: JOAO DA SILVA"></div>
+            <div><label for="cf-pix-city">Cidade do recebedor</label><input id="cf-pix-city" value="${esc(c.pix_receiver_city||'')}" maxlength="15" placeholder="Ex.: SAO PAULO"></div>
           </div>
         </div>
       </div>
@@ -1950,6 +2051,11 @@ document.addEventListener('click', function(e){
     case 'cart-qty-inc': { const cart=getCart(slug); const l=cart.find(x=>x.id===id); if(l){ setCartQty(slug, PUBLIC_PRODS, id, l.qty+1); viewCart(slug); } break; }
     case 'cart-remove': removeFromCart(slug, id); viewCart(slug); break;
     case 'checkout-whatsapp': doCheckout(slug); break;
+    case 'copy-pix-code': {
+      const ta = $('#ck-pix-code');
+      if(ta){ ta.select(); if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(ta.value).then(()=>toast('Código Pix copiado!', 'success')).catch(()=>toast('Não consegui copiar automaticamente — o código já está selecionado, use Ctrl+C.', 'info')); } else { toast('Código selecionado — use Ctrl+C para copiar.', 'info'); } }
+      break;
+    }
 
     case 'admin-logout': authSignOut().then(()=>{ MY_STORE=null; navigate('/admin/login'); }); break;
     case 'toggle-sidebar': $('#admin-sidebar').classList.toggle('open'); break;
@@ -2117,6 +2223,8 @@ document.addEventListener('submit', async function(e){
           name: $('#cf-name').value.trim() || MY_STORE.name, tagline: $('#cf-tagline').value.trim(),
           description: $('#cf-desc').value.trim(), whatsapp: $('#cf-wpp').value.replace(/\D/g,''),
           email: $('#cf-email').value.trim(), instagram: $('#cf-insta').value.trim(), address: $('#cf-addr').value.trim(),
+          pix_key_type: $('#cf-pix-type').value, pix_key: $('#cf-pix-key').value.trim(),
+          pix_receiver_name: $('#cf-pix-name').value.trim(), pix_receiver_city: $('#cf-pix-city').value.trim(),
         };
         MY_STORE = await dbUpdateStore(MY_STORE.id, patch);
         toast('Configurações salvas.', 'success'); viewAdminSettings();
@@ -2165,9 +2273,27 @@ document.addEventListener('change', async function(e){
   }
   if(t.dataset && t.dataset.action==='order-payment-select'){
     const o = ADMIN_ORDERS.find(x=>x.id===t.dataset.id);
-    const prev = o ? (o.payment_status||'Pendente') : null;
-    try{ await dbUpdateOrder(t.dataset.id, {payment_status: t.value}); if(o) o.payment_status = t.value; toast('Pagamento atualizado.', 'success'); }
-    catch(err){ if(prev!=null) t.value = prev; toast(friendlyError(err), 'error'); }
+    const prevPayment = o ? (o.payment_status||'Pendente') : null;
+    const newPayment = t.value;
+    try{
+      const patch = {payment_status: newPayment};
+      const willAdvanceStatus = o && prevPayment!=='Pago' && newPayment==='Pago' && o.status==='Novo';
+      if(willAdvanceStatus) patch.status = 'Em entrega';
+      if(o && prevPayment!=='Pago' && newPayment==='Pago' && Array.isArray(o.items)){
+        for(const item of o.items){
+          const p = ADMIN_PRODS.find(x=>x.id===item.id);
+          if(p && p.stock<=90){
+            const newStock = Math.max(0, p.stock - (Number(item.qty)||0));
+            try{ const updated = await dbUpdateProduct(p.id, {stock:newStock}); p.stock = updated.stock; }
+            catch(stockErr){ console.error('Falha ao baixar estoque automaticamente do produto', p.id, stockErr); }
+          }
+        }
+      }
+      const updated = await dbUpdateOrder(t.dataset.id, patch);
+      if(o){ o.payment_status = updated.payment_status; o.status = updated.status; }
+      toast(willAdvanceStatus ? 'Pagamento confirmado — estoque atualizado e pedido movido para "Em entrega".' : 'Pagamento atualizado.', 'success');
+      renderAdminOrders();
+    }catch(err){ if(prevPayment!=null) t.value = prevPayment; toast(friendlyError(err), 'error'); }
   }
   if(t.id==='pz-logo-file'){
     const file = (t.files||[])[0];
