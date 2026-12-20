@@ -192,7 +192,7 @@
   /* ============ HEADER (STORE) ============ */
   .store-header{background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:80;}
   .store-header-top{display:flex;align-items:center;gap:16px;padding:14px 0;}
-  .store-logo{width:52px;height:52px;border-radius:14px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:700;font-size:1.3rem;flex-shrink:0;box-shadow:var(--shadow-sm);}
+  .store-logo{position:relative;overflow:hidden;width:52px;height:52px;border-radius:14px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:700;font-size:1.3rem;flex-shrink:0;box-shadow:var(--shadow-sm);}
   .store-id{flex:1;min-width:0;}
   .store-id h1{font-size:1.28rem;line-height:1.15;}
   .store-id p{font-size:.83rem;color:var(--text-muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -401,7 +401,8 @@
   .color-swatch-row input[type=color]{width:56px;}
   .swap-preview{border-radius:var(--radius-md);overflow:hidden;border:1px solid var(--border);}
   .swap-preview-header{padding:14px 16px;color:#fff;display:flex;align-items:center;gap:10px;}
-  .swap-preview-header .lg{width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.9rem;}
+  .swap-preview-header .lg{position:relative;overflow:hidden;width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.9rem;}
+  .logo-upload-preview{position:relative;overflow:hidden;width:72px;height:72px;border-radius:16px;flex-shrink:0;background:var(--surface-alt);display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:700;font-size:1.3rem;color:var(--text-muted);}
   .swap-preview-body{padding:14px 16px;background:var(--surface);font-size:.82rem;color:var(--text-muted);}
   .swap-preview-btn{display:inline-block;margin-top:10px;padding:.5em 1em;border-radius:999px;color:#fff;font-size:.8rem;font-weight:700;}
 
@@ -506,6 +507,7 @@ let ADMIN_ORDERS = [];
 let ADMIN_EVENTS = [];
 let formDraftImages = []; // imagens (URLs já enviadas) do produto em edição
 let formDraftUploading = false;
+let logoDraftUrl = null; // URL da logo (já enviada) em edição na tela de Personalização
 
 const GRADS = ['g0','g1','g2','g3','g4','g5'];
 function hashStr(s){ let h=0; for(let i=0;i<String(s).length;i++){h=(h*31+String(s).charCodeAt(i))|0;} return Math.abs(h); }
@@ -525,6 +527,20 @@ function thumbHtml(p, size){
   const cls = 'thumb ' + (size||'') + ' ' + gradFor(p.id||p.name||'x');
   const img = (p.images && p.images[0]) ? `<img src="${esc(p.images[0])}" alt="${esc(p.name)}">` : '';
   return `<div class="${cls}">${img}<span>${img?'':'📦'}</span></div>`;
+}
+function storeLogoHtml(store, extraStyle){
+  const style = extraStyle||'';
+  if(store.logo_url) return `<div class="store-logo" style="${style}"><img src="${esc(store.logo_url)}" alt="${esc(store.name)}" style="width:100%;height:100%;object-fit:cover;position:absolute;inset:0;"></div>`;
+  return `<div class="store-logo" style="${style}">${esc((store.name||'??').slice(0,2).toUpperCase())}</div>`;
+}
+function logoPreviewInnerHtml(){
+  if(logoDraftUrl) return `<img src="${esc(logoDraftUrl)}" alt="logo" style="width:100%;height:100%;object-fit:cover;">`;
+  return esc((MY_STORE.name||'??').slice(0,2).toUpperCase());
+}
+function refreshLogoPreviewUI(){
+  const cur = $('#pz-logo-current'); if(cur) cur.innerHTML = logoPreviewInnerHtml();
+  const prev = $('#pz-preview-logo'); if(prev) prev.innerHTML = logoPreviewInnerHtml();
+  const btn = $('#pz-logo-remove-btn'); if(btn) btn.style.display = logoDraftUrl ? 'inline-flex' : 'none';
 }
 
 function slugify(s){
@@ -647,6 +663,11 @@ async function dbGetOrders(storeId){
 async function dbCreateOrder(fields){
   const {error} = await sb.from('orders').insert(fields);
   if(error) throw error;
+}
+async function dbUpdateOrder(id, patch){
+  const {data, error} = await sb.from('orders').update(patch).eq('id', id).select().single();
+  if(error) throw error;
+  return data;
 }
 async function dbGetEvents(storeId){
   const {data, error} = await sb.from('store_events').select('*').eq('store_id', storeId).order('created_at', {ascending:false}).limit(2000);
@@ -863,7 +884,7 @@ function storeHeader(store, cats, activeCat){
   return `
   <header class="store-header">
     <div class="wrap store-header-top">
-      <div class="store-logo">${esc((store.name||'??').slice(0,2).toUpperCase())}</div>
+      ${storeLogoHtml(store)}
       <div class="store-id">
         <h1>${esc(store.name)}</h1>
         <p>${esc(store.tagline||'')}</p>
@@ -1355,7 +1376,10 @@ function adminShell(active, title, contentHtml){
   mount(`<div class="admin-shell">
     <aside class="admin-sidebar" id="admin-sidebar">
       <div class="admin-brand"><span class="dot"></span>Vitrina <span class="badge badge-accent2" style="margin-left:2px;">Piloto</span></div>
-      <div style="padding:0 20px 12px;font-size:.78rem;color:var(--text-muted);margin-top:-10px;">${esc(MY_STORE.name)}</div>
+      <div style="padding:0 20px 12px;margin-top:-10px;display:flex;align-items:center;gap:10px;">
+        ${storeLogoHtml(MY_STORE, 'width:32px;height:32px;font-size:.8rem;border-radius:9px;')}
+        <span style="font-size:.78rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(MY_STORE.name)}</span>
+      </div>
       <nav class="admin-nav">
         ${ADMIN_NAV.map(sec=>`<div class="admin-nav-sep">${sec.section}</div>${sec.items.map(it=>`<a class="admin-nav-link ${active===it.k?'active':''}" href="${it.href}">${it.icon} ${it.label}</a>`).join('')}`).join('')}
       </nav>
@@ -1711,29 +1735,60 @@ function renderAdminStock(){
 }
 
 /* ---------------- PEDIDOS ---------------- */
+const ORDER_STATUSES = ['Novo','Em preparo','Em entrega','Concluído','Cancelado'];
+const ORDER_STATUS_COLOR = {Novo:'badge-accent', 'Em preparo':'badge-warning', 'Em entrega':'badge-warning', Concluído:'badge-success', Cancelado:'badge-danger'};
+const PAYMENT_STATUSES = ['Pendente','Pago'];
+const PAYMENT_STATUS_COLOR = {Pendente:'badge-warning', Pago:'badge-success'};
 async function viewAdminOrders(){
   viewLoadingFull();
   try{
     ADMIN_ORDERS = await dbGetOrders(MY_STORE.id);
-    const statusColor = {Novo:'badge-accent', 'Em andamento':'badge-warning', Concluído:'badge-success'};
-    adminShell('pedidos', 'Pedidos', `
-      <div class="card" style="padding:14px 18px;margin-bottom:18px;background:var(--accent-soft);border-color:transparent;">
-        <span style="font-size:.85rem;color:var(--accent-strong);">🚧 Cada pedido é registrado quando o cliente clica em "Finalizar pedido pelo WhatsApp" no seu catálogo.</span>
-      </div>
-      <div class="card data-table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Entrega</th><th>Total</th><th>Status</th></tr></thead>
-          <tbody>
-            ${ADMIN_ORDERS.length? ADMIN_ORDERS.map(o=>`<tr>
-                <td class="tnum">${fmtDate(o.created_at)}</td><td>${esc(o.customer_name)}</td>
-                <td>${(o.items||[]).reduce((s,i)=>s+i.qty,0)} un.</td><td>${esc(o.delivery)}</td>
-                <td class="tnum">${fmtBRL(o.total)}</td><td><span class="badge ${statusColor[o.status]||'badge-neutral'}">${esc(o.status)}</span></td>
-              </tr>`).join('') : `<tr><td colspan="6"><div class="empty-mini">Nenhum pedido ainda. Assim que um cliente finalizar pelo WhatsApp, ele aparece aqui.</div></td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    `);
+    renderAdminOrders();
   }catch(e){ mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar os pedidos</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`); }
+}
+function renderAdminOrders(){
+  adminShell('pedidos', 'Pedidos', `
+    <div class="card" style="padding:14px 18px;margin-bottom:18px;background:var(--accent-soft);border-color:transparent;">
+      <span style="font-size:.85rem;color:var(--accent-strong);">🚧 Cada pedido é registrado quando o cliente clica em "Finalizar pedido pelo WhatsApp" no seu catálogo. Atualize status e pagamento aqui conforme for avançando com a entrega.</span>
+    </div>
+    <div class="card data-table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Entrega</th><th>Total</th><th>Pagamento</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          ${ADMIN_ORDERS.length? ADMIN_ORDERS.map(o=>`<tr>
+              <td class="tnum">${fmtDate(o.created_at)}</td><td>${esc(o.customer_name)}</td>
+              <td>${(o.items||[]).reduce((s,i)=>s+i.qty,0)} un.</td><td>${esc(o.delivery)}</td>
+              <td class="tnum">${fmtBRL(o.total)}</td>
+              <td><select style="width:auto;padding:.3em .55em;font-size:.78rem;" data-action="order-payment-select" data-id="${o.id}">
+                ${PAYMENT_STATUSES.map(p=>`<option value="${p}" ${((o.payment_status||'Pendente')===p)?'selected':''}>${p}</option>`).join('')}
+              </select></td>
+              <td><select style="width:auto;padding:.3em .55em;font-size:.78rem;" data-action="order-status-select" data-id="${o.id}">
+                ${ORDER_STATUSES.map(s=>`<option value="${s}" ${o.status===s?'selected':''}>${s}</option>`).join('')}
+              </select></td>
+              <td><button class="btn btn-outline btn-sm" data-action="order-view-items" data-id="${o.id}">Ver itens</button></td>
+            </tr>`).join('') : `<tr><td colspan="8"><div class="empty-mini">Nenhum pedido ainda. Assim que um cliente finalizar pelo WhatsApp, ele aparece aqui.</div></td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `);
+}
+function orderItemsModal(order){
+  document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal-overlay" data-action="modal-close-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" style="max-width:480px;">
+        <h3>Pedido de ${esc(order.customer_name||'Cliente')}</h3>
+        <p style="color:var(--text-muted);font-size:.85rem;margin-bottom:14px;">${fmtDate(order.created_at)} · Entrega: ${esc(order.delivery)}</p>
+        <div style="max-height:300px;overflow-y:auto;margin-bottom:14px;">
+          ${(order.items||[]).map(i=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:.88rem;">
+            <span>${esc(i.name)} <span class="mono" style="color:var(--text-faint);">x${i.qty}</span></span>
+            <span class="mono">${fmtBRL(i.price*i.qty)}</span>
+          </div>`).join('')}
+        </div>
+        ${order.notes ? `<p style="font-size:.85rem;color:var(--text-muted);margin-bottom:14px;"><b>Observações:</b> ${esc(order.notes)}</p>` : ''}
+        <div class="summary-total" style="margin-bottom:16px;"><span>Total</span><span class="tnum">${fmtBRL(order.total)}</span></div>
+        <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Fechar</button></div>
+      </div>
+    </div>`);
 }
 
 /* ---------------- ANALYTICS ---------------- */
@@ -1798,10 +1853,22 @@ function viewAdminSettings(){
 /* ---------------- PERSONALIZAÇÃO VISUAL ---------------- */
 function viewAdminPersonalization(){
   const c = MY_STORE;
+  logoDraftUrl = c.logo_url || null;
   adminShell('personalizacao', 'Personalização visual', `
     <div class="form-grid">
       <div>
         <form data-action="form-personalization">
+          <div class="card form-section"><h3>Logo da loja</h3>
+            <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+              <div class="logo-upload-preview" id="pz-logo-current">${logoPreviewInnerHtml()}</div>
+              <div style="flex:1;min-width:180px;">
+                <div class="img-upload-zone" data-action="trigger-logo-upload" style="padding:14px;">🖼️ Clique para enviar sua logo</div>
+                <input type="file" id="pz-logo-file" accept="image/*" style="display:none;">
+                <button type="button" class="btn btn-ghost btn-sm" id="pz-logo-remove-btn" style="margin-top:8px;display:${logoDraftUrl?'inline-flex':'none'};" data-action="logo-remove">Remover logo</button>
+              </div>
+            </div>
+            <p style="font-size:.75rem;color:var(--text-faint);margin-top:10px;">A logo aparece no topo do seu catálogo e no painel. PNG com fundo transparente funciona melhor. Até 3MB. Sem logo, mostramos as iniciais da loja.</p>
+          </div>
           <div class="card form-section"><h3>Cores da marca</h3>
             <div class="field-group" style="margin-top:0;"><label>Cor principal</label><div class="color-swatch-row"><input type="color" id="pz-primary" value="${c.primary_color}"><span class="mono" id="pz-primary-hex">${c.primary_color}</span></div></div>
             <div class="field-group"><label>Cor secundária</label><div class="color-swatch-row"><input type="color" id="pz-secondary" value="${c.secondary_color}"><span class="mono" id="pz-secondary-hex">${c.secondary_color}</span></div></div>
@@ -1817,7 +1884,7 @@ function viewAdminPersonalization(){
         <h3 style="font-size:.9rem;margin-bottom:10px;">Pré-visualização ao vivo</h3>
         <div class="swap-preview">
           <div class="swap-preview-header" id="pz-preview-header" style="background:${c.primary_color};">
-            <div class="lg" id="pz-preview-logo">${esc(c.name.slice(0,2).toUpperCase())}</div>
+            <div class="lg" id="pz-preview-logo">${logoPreviewInnerHtml()}</div>
             <div><div style="font-weight:700;font-size:.92rem;">${esc(c.name)}</div><div style="font-size:.72rem;opacity:.85;">catálogo online</div></div>
           </div>
           <div class="swap-preview-body">
@@ -1909,6 +1976,9 @@ document.addEventListener('click', function(e){
         .catch(err=>toast(friendlyError(err), 'error'));
     }); break;
     case 'trigger-upload': $('#pf-images').click(); break;
+    case 'trigger-logo-upload': $('#pz-logo-file').click(); break;
+    case 'logo-remove': logoDraftUrl = null; refreshLogoPreviewUI(); break;
+    case 'order-view-items': { const o = ADMIN_ORDERS.find(x=>x.id===id); if(o) orderItemsModal(o); break; }
     case 'img-primary': { const i=parseInt(t.dataset.i); const [im]=formDraftImages.splice(i,1); formDraftImages.unshift(im); $('#pf-img-list').innerHTML = renderImgList(); renderProductPreview(); break; }
     case 'img-remove': { const i=parseInt(t.dataset.i); formDraftImages.splice(i,1); $('#pf-img-list').innerHTML = renderImgList(); renderProductPreview(); break; }
 
@@ -2054,7 +2124,7 @@ document.addEventListener('submit', async function(e){
       }
       case 'form-personalization': {
         setBusy(submitBtn, 'Salvando…');
-        const patch = { primary_color: $('#pz-primary').value, secondary_color: $('#pz-secondary').value, banner_text: $('#pz-banner').value.trim(), welcome_text: $('#pz-welcome').value.trim() };
+        const patch = { primary_color: $('#pz-primary').value, secondary_color: $('#pz-secondary').value, banner_text: $('#pz-banner').value.trim(), welcome_text: $('#pz-welcome').value.trim(), logo_url: logoDraftUrl };
         MY_STORE = await dbUpdateStore(MY_STORE.id, patch);
         applyBrandColors(MY_STORE.primary_color, MY_STORE.secondary_color);
         toast('Personalização salva.', 'success'); viewAdminPersonalization();
@@ -2086,6 +2156,31 @@ document.addEventListener('change', async function(e){
   if(t.id==='low-threshold'){
     const val = Math.max(0, parseInt(t.value)||0);
     try{ MY_STORE = await dbUpdateStore(MY_STORE.id, {low_stock_threshold: val}); }catch(err){ toast(friendlyError(err), 'error'); }
+  }
+  if(t.dataset && t.dataset.action==='order-status-select'){
+    const o = ADMIN_ORDERS.find(x=>x.id===t.dataset.id);
+    const prev = o ? o.status : null;
+    try{ await dbUpdateOrder(t.dataset.id, {status: t.value}); if(o) o.status = t.value; toast('Status do pedido atualizado.', 'success'); }
+    catch(err){ if(prev!=null) t.value = prev; toast(friendlyError(err), 'error'); }
+  }
+  if(t.dataset && t.dataset.action==='order-payment-select'){
+    const o = ADMIN_ORDERS.find(x=>x.id===t.dataset.id);
+    const prev = o ? (o.payment_status||'Pendente') : null;
+    try{ await dbUpdateOrder(t.dataset.id, {payment_status: t.value}); if(o) o.payment_status = t.value; toast('Pagamento atualizado.', 'success'); }
+    catch(err){ if(prev!=null) t.value = prev; toast(friendlyError(err), 'error'); }
+  }
+  if(t.id==='pz-logo-file'){
+    const file = (t.files||[])[0];
+    if(!file){ return; }
+    if(file.size > 3*1024*1024){ toast('A logo deve ter até 3MB.', 'error'); t.value=''; return; }
+    const cur = $('#pz-logo-current'); if(cur) cur.innerHTML = `<div class="skeleton" style="width:100%;height:100%;"></div>`;
+    try{
+      const url = await dbUploadImage(SESSION.user.id, file);
+      logoDraftUrl = url;
+      toast('Logo enviada. Clique em "Salvar personalização" para confirmar.', 'success');
+    }catch(err){ toast(friendlyError(err), 'error'); }
+    refreshLogoPreviewUI();
+    t.value = '';
   }
   if(t.id==='pf-images'){
     const files = Array.from(t.files||[]).filter(f=>f.size <= 5*1024*1024);
