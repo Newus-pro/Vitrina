@@ -341,6 +341,8 @@
 
   .kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:22px;}
   .kpi-card{padding:18px 20px;display:flex;flex-direction:column;gap:6px;}
+  .kpi-card-link{cursor:pointer;transition:transform .15s ease, box-shadow .15s ease, border-color .15s ease;}
+  .kpi-card-link:hover{transform:translateY(-2px);box-shadow:0 4px 14px rgba(0,0,0,.08);border-color:var(--accent);}
   .kpi-label{font-size:.76rem;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.03em;}
   .kpi-value{font-family:var(--font-display);font-size:1.7rem;font-weight:600;}
   .kpi-sub{font-size:.76rem;color:var(--text-faint);}
@@ -857,6 +859,7 @@ function buildWhatsAppMessage(store, prods, cart, customerName, delivery, notes,
 /* ---------------- ROUTER ---------------- */
 let uiFilters = { q:'', cat:'all', sort:'default', favOnly:false };
 let prodFilters = { q:'', cat:'all', status:'all' };
+let orderFilters = { view:'all' }; // all | pagos | pendentes-pagamento | pendentes-entrega
 
 function navigate(path){ location.hash = '#' + path; }
 function currentPath(){ const h = location.hash.slice(1) || '/'; return h.split('?')[0]; }
@@ -1648,27 +1651,27 @@ async function viewAdminDashboard(){
 
     adminShell('dashboard', 'Dashboard', `
       <div class="kpi-grid">
-        <div class="card kpi-card"><span class="kpi-label">Produtos cadastrados</span><span class="kpi-value tnum">${total}</span><span class="kpi-sub">em ${ADMIN_CATS.length} categorias</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Disponíveis</span><span class="kpi-value tnum" style="color:var(--success);">${disponiveis}</span><span class="kpi-sub">visíveis no catálogo</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Sem estoque</span><span class="kpi-value tnum" style="color:var(--danger);">${semEstoque}</span><span class="kpi-sub">precisam de reposição</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Ocultos</span><span class="kpi-value tnum">${ocultos}</span><span class="kpi-sub">fora do catálogo público</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Pedidos iniciados</span><span class="kpi-value tnum">${orders.length}</span><span class="kpi-sub">via catálogo → WhatsApp</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Total estimado</span><span class="kpi-value tnum">${fmtBRL(totalEstimado)}</span><span class="kpi-sub">soma dos pedidos enviados</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Ticket médio</span><span class="kpi-value tnum">${fmtBRL(ticketMedio)}</span><span class="kpi-sub">por pedido</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Acessos ao catálogo</span><span class="kpi-value tnum">${visits}</span><span class="kpi-sub">${whatsappClicks} cliques no WhatsApp</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Pedidos pagos</span><span class="kpi-value tnum" style="color:var(--success);">${pedidosPagos}</span><span class="kpi-sub">pagamento confirmado</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Pendentes de pagamento</span><span class="kpi-value tnum" style="color:var(--warning);">${pendentesPagamento}</span><span class="kpi-sub">aguardando confirmação</span></div>
-        <div class="card kpi-card"><span class="kpi-label">Pendentes de entrega</span><span class="kpi-value tnum" style="color:var(--accent-2);">${pendentesEntrega}</span><span class="kpi-sub">pagos, aguardando entrega</span></div>
+        <a href="#/admin/produtos" class="card kpi-card kpi-card-link"><span class="kpi-label">Produtos cadastrados</span><span class="kpi-value tnum">${total}</span><span class="kpi-sub">em ${ADMIN_CATS.length} categorias</span></a>
+        <a href="#/admin/produtos?status=available" class="card kpi-card kpi-card-link"><span class="kpi-label">Disponíveis</span><span class="kpi-value tnum" style="color:var(--success);">${disponiveis}</span><span class="kpi-sub">visíveis no catálogo</span></a>
+        <a href="#/admin/produtos?status=out" class="card kpi-card kpi-card-link"><span class="kpi-label">Sem estoque</span><span class="kpi-value tnum" style="color:var(--danger);">${semEstoque}</span><span class="kpi-sub">precisam de reposição</span></a>
+        <a href="#/admin/produtos?status=hidden" class="card kpi-card kpi-card-link"><span class="kpi-label">Ocultos</span><span class="kpi-value tnum">${ocultos}</span><span class="kpi-sub">fora do catálogo público</span></a>
+        <a href="#/admin/pedidos" class="card kpi-card kpi-card-link"><span class="kpi-label">Pedidos iniciados</span><span class="kpi-value tnum">${orders.length}</span><span class="kpi-sub">via catálogo → WhatsApp</span></a>
+        <a href="#/admin/pedidos" class="card kpi-card kpi-card-link"><span class="kpi-label">Total estimado</span><span class="kpi-value tnum">${fmtBRL(totalEstimado)}</span><span class="kpi-sub">soma dos pedidos enviados</span></a>
+        <a href="#/admin/pedidos" class="card kpi-card kpi-card-link"><span class="kpi-label">Ticket médio</span><span class="kpi-value tnum">${fmtBRL(ticketMedio)}</span><span class="kpi-sub">por pedido</span></a>
+        <a href="#/admin/analytics" class="card kpi-card kpi-card-link"><span class="kpi-label">Acessos ao catálogo</span><span class="kpi-value tnum">${visits}</span><span class="kpi-sub">${whatsappClicks} cliques no WhatsApp</span></a>
+        <a href="#/admin/pedidos?filtro=pagos" class="card kpi-card kpi-card-link"><span class="kpi-label">Pedidos pagos</span><span class="kpi-value tnum" style="color:var(--success);">${pedidosPagos}</span><span class="kpi-sub">pagamento confirmado</span></a>
+        <a href="#/admin/pedidos?filtro=pendentes-pagamento" class="card kpi-card kpi-card-link"><span class="kpi-label">Pendentes de pagamento</span><span class="kpi-value tnum" style="color:var(--warning);">${pendentesPagamento}</span><span class="kpi-sub">aguardando confirmação</span></a>
+        <a href="#/admin/pedidos?filtro=pendentes-entrega" class="card kpi-card kpi-card-link"><span class="kpi-label">Pendentes de entrega</span><span class="kpi-value tnum" style="color:var(--accent-2);">${pendentesEntrega}</span><span class="kpi-sub">pagos, aguardando entrega</span></a>
       </div>
       <div class="panel-grid">
-        <div class="card panel"><h3>Produtos mais adicionados ao carrinho</h3><p class="panel-sub">Desde a criação da loja</p>
+        <a href="#/admin/analytics" class="card panel kpi-card-link" style="display:block;"><h3>Produtos mais adicionados ao carrinho</h3><p class="panel-sub">Desde a criação da loja</p>
           ${cartAddsSorted.length ? svgBarsRow(cartAddsSorted) : `<div class="empty-mini">Ainda sem dados suficientes.</div>`}
-        </div>
-        <div class="card panel"><h3>Status dos produtos</h3><p class="panel-sub">Distribuição atual do catálogo</p>
+        </a>
+        <a href="#/admin/produtos" class="card panel kpi-card-link" style="display:block;"><h3>Status dos produtos</h3><p class="panel-sub">Distribuição atual do catálogo</p>
           <div style="display:flex;align-items:center;gap:20px;">${svgDonut(donutData)}
             <ul class="chart-legend" style="flex-direction:column;">${donutData.map(d=>`<li><span class="sw" style="background:${d.color}"></span>${d.label} — ${d.value}</li>`).join('')}</ul>
           </div>
-        </div>
+        </a>
       </div>
       ${!total ? `<div class="card panel" style="text-align:center;padding:40px;"><h3>Sua loja está vazia</h3><p class="panel-sub">Cadastre seu primeiro produto para começar a divulgar.</p><a class="btn btn-primary" href="#/admin/produtos/novo" style="margin-top:10px;">+ Cadastrar produto</a></div>` : ''}
     `);
@@ -1682,6 +1685,13 @@ async function viewAdminProducts(){
   viewLoadingFull();
   try{
     await loadAdminData();
+    // Permite chegar aqui já filtrado (ex.: vindo dos cards do dashboard) via ?status=available|out|hidden|featured
+    const q = currentQuery();
+    const statusParam = q.get('status');
+    if(statusParam){
+      prodFilters.status = statusParam;
+      history.replaceState(null, '', location.pathname+location.search+'#/admin/produtos');
+    }
     renderAdminProducts();
   }catch(e){
     mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar os produtos</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`);
@@ -1931,19 +1941,38 @@ async function viewAdminOrders(){
   try{
     const [orders, prods] = await Promise.all([dbGetOrders(MY_STORE.id), dbGetProducts(MY_STORE.id)]);
     ADMIN_ORDERS = orders; ADMIN_PRODS = prods;
+    // Permite chegar aqui já filtrado (ex.: vindo dos cards do dashboard) via ?filtro=pagos|pendentes-pagamento|pendentes-entrega
+    const q = currentQuery();
+    const filtroParam = q.get('filtro');
+    if(filtroParam){
+      orderFilters.view = filtroParam;
+      history.replaceState(null, '', location.pathname+location.search+'#/admin/pedidos');
+    }
     renderAdminOrders();
   }catch(e){ mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar os pedidos</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`); }
 }
+function orderMatchesFilter(o, view){
+  const payment = o.payment_status||'Pendente';
+  if(view==='pagos') return payment==='Pago';
+  if(view==='pendentes-pagamento') return payment!=='Pago' && o.status!=='Cancelado';
+  if(view==='pendentes-entrega') return payment==='Pago' && o.status!=='Concluído' && o.status!=='Cancelado';
+  return true;
+}
 function renderAdminOrders(){
+  const items = ADMIN_ORDERS.filter(o=>orderMatchesFilter(o, orderFilters.view));
+  const FILTER_LABELS = {all:'Todos', pagos:'Pagos', 'pendentes-pagamento':'Pendentes de pagamento', 'pendentes-entrega':'Pendentes de entrega'};
   adminShell('pedidos', 'Pedidos', `
     <div class="card" style="padding:14px 18px;margin-bottom:18px;background:var(--accent-soft);border-color:transparent;">
       <span style="font-size:.85rem;color:var(--accent-strong);">🚧 Cada pedido é registrado quando o cliente clica em "Finalizar pedido pelo WhatsApp" no seu catálogo. Atualize status e pagamento aqui conforme for avançando com a entrega.</span>
+    </div>
+    <div class="filter-row" style="margin-bottom:16px;">
+      ${Object.entries(FILTER_LABELS).map(([v,label])=>`<button class="filter-chip ${orderFilters.view===v?'active':''}" data-action="order-filter-view" data-v="${v}">${label}</button>`).join('')}
     </div>
     <div class="card data-table-wrap">
       <table class="data-table">
         <thead><tr><th>Data</th><th>Cliente</th><th>Itens</th><th>Entrega</th><th>Total</th><th>Pagamento</th><th>Status</th><th></th></tr></thead>
         <tbody>
-          ${ADMIN_ORDERS.length? ADMIN_ORDERS.map(o=>`<tr>
+          ${items.length? items.map(o=>`<tr>
               <td class="tnum">${fmtDate(o.created_at)}</td><td>${esc(o.customer_name)}</td>
               <td>${(o.items||[]).reduce((s,i)=>s+i.qty,0)} un.</td><td>${esc(o.delivery)}</td>
               <td class="tnum">${fmtBRL(o.total)}</td>
@@ -1954,7 +1983,7 @@ function renderAdminOrders(){
                 ${ORDER_STATUSES.map(s=>`<option value="${s}" ${o.status===s?'selected':''}>${s}</option>`).join('')}
               </select></td>
               <td><button class="btn btn-outline btn-sm" data-action="order-view-items" data-id="${o.id}">Ver itens</button></td>
-            </tr>`).join('') : `<tr><td colspan="8"><div class="empty-mini">Nenhum pedido ainda. Assim que um cliente finalizar pelo WhatsApp, ele aparece aqui.</div></td></tr>`}
+            </tr>`).join('') : `<tr><td colspan="8"><div class="empty-mini">${ADMIN_ORDERS.length ? 'Nenhum pedido encontrado com esse filtro.' : 'Nenhum pedido ainda. Assim que um cliente finalizar pelo WhatsApp, ele aparece aqui.'}</div></td></tr>`}
         </tbody>
       </table>
     </div>
@@ -2219,6 +2248,7 @@ document.addEventListener('click', function(e){
     case 'copy-store-link': shareLink(location.origin+location.pathname+'#/loja/'+MY_STORE.slug, MY_STORE.name); break;
 
     case 'prod-filter-status': prodFilters.status = t.dataset.v; renderAdminProducts(); break;
+    case 'order-filter-view': orderFilters.view = t.dataset.v; renderAdminOrders(); break;
     case 'prod-duplicate': {
       const p = ADMIN_PRODS.find(x=>x.id===id); if(!p) break;
       const copy = Object.assign({}, p); delete copy.id; delete copy.created_at; delete copy.updated_at;
