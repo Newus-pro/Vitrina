@@ -571,6 +571,22 @@ function friendlyError(err){
   return msg || 'Algo deu errado. Tente novamente.';
 }
 
+// Quando uma Edge Function responde com status != 2xx, o cliente do Supabase joga
+// o corpo (nosso JSON {error:"..."}) fora e só expõe uma mensagem genérica
+// ("Edge Function returned a non-2xx status code") em err.message — a causa real
+// fica escondida em err.context (a Response original). Essa função tenta ler o
+// corpo de verdade antes de cair no texto genérico.
+async function fnErrorMessage(error){
+  try{
+    if(error && error.context && typeof error.context.json === 'function'){
+      const cloned = typeof error.context.clone === 'function' ? error.context.clone() : error.context;
+      const body = await cloned.json();
+      if(body && body.error) return body.error;
+    }
+  }catch(_e){}
+  return friendlyError(error);
+}
+
 function shadeColor(hex, percent){
   hex = String(hex||'#0F6B5C').replace('#','');
   if(hex.length===3) hex = hex.split('').map(c=>c+c).join('');
@@ -2421,7 +2437,8 @@ document.addEventListener('submit', async function(e){
         }});
         if(error || !data || data.error){
           unsetBusy(submitBtn);
-          toast((data && data.error) || friendlyError(error) || 'Não consegui conectar.', 'error');
+          const msg = (data && data.error) || (error ? await fnErrorMessage(error) : '') || 'Não consegui conectar.';
+          toast(msg, 'error');
           break;
         }
         MY_STORE.whatsapp_notify_enabled = true;
