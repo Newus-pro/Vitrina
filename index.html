@@ -786,6 +786,16 @@ function popPendingCustomer(email){
   return null;
 }
 
+/* pra onde voltar depois de entrar/criar conta (ex.: o cliente foi barrado no carrinho de uma loja) */
+function rememberLoginReturn(path){ try{ localStorage.setItem('vitrina_login_return', path); }catch(e){} }
+function popLoginReturn(){
+  try{
+    const r = localStorage.getItem('vitrina_login_return');
+    if(r){ localStorage.removeItem('vitrina_login_return'); return r; }
+  }catch(e){}
+  return null;
+}
+
 /* ---------------- CARRINHO (por loja, local ao navegador do cliente) ---------------- */
 function cartKey(slug){ return 'vitrina_cart_'+slug; }
 function getCart(slug){ try{ return JSON.parse(localStorage.getItem(cartKey(slug))||'[]'); }catch(e){ return []; } }
@@ -1333,8 +1343,9 @@ async function viewCart(slug){
           <div class="card cart-summary">
             <div class="summary-row"><span>Subtotal</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
             <div class="summary-total"><span>Total</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
+            ${(SESSION && MY_CUSTOMER) ? `
             <div class="field-group"><label for="ck-name">Nome do cliente (opcional)</label><input id="ck-name" type="text" placeholder="Seu nome" value="${esc(MY_CUSTOMER?.name||'')}"></div>
-            <div class="field-group"><label for="ck-phone">Seu WhatsApp</label><input id="ck-phone" type="tel" required placeholder="(11) 99999-8888" value="${esc(MY_CUSTOMER?.phone||'')}"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usado só para a loja te avisar quando o pagamento for confirmado.${MY_CUSTOMER?' Já associamos este pedido à sua conta — ele vai aparecer em "Meus pedidos".':''}</div></div>
+            <div class="field-group"><label for="ck-phone">Seu WhatsApp</label><input id="ck-phone" type="tel" required placeholder="(11) 99999-8888" value="${esc(MY_CUSTOMER?.phone||'')}"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usado só para a loja te avisar quando o pagamento for confirmado. Já associamos este pedido à sua conta — ele vai aparecer em "Meus pedidos".</div></div>
             <div class="field-group"><label>Forma de entrega ou retirada</label>
               <div class="radio-row">
                 <label class="radio-pill selected"><input type="radio" name="delivery" value="Entrega" checked>Entrega</label>
@@ -1352,6 +1363,13 @@ async function viewCart(slug){
             <div id="ck-payment-panel"></div>
             <div class="field-group"><label for="ck-notes">Observações (opcional)</label><textarea id="ck-notes" placeholder="Ex.: horário preferido, embalagem para presente…"></textarea></div>
             <button class="btn btn-primary btn-block" style="margin-top:18px;" data-action="checkout-whatsapp" data-slug="${slug}">💬 Finalizar pedido pelo WhatsApp</button>
+            ` : `
+            <div class="card" style="padding:14px 16px;margin:14px 0 4px;background:var(--surface-alt);border-color:transparent;">
+              <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:12px;">🔒 Pra finalizar a compra, entre ou crie sua conta — é rapidinho, e você também passa a ver todos os seus pedidos (de qualquer loja da Vitrina) em "Meus pedidos".</p>
+              <a class="btn btn-primary btn-block" data-action="goto-login-from-cart" data-slug="${slug}" href="#/conta/entrar">Entrar</a>
+              <a class="btn btn-outline btn-block" style="margin-top:8px;" data-action="goto-login-from-cart" data-slug="${slug}" href="#/conta/cadastro">Criar minha conta</a>
+            </div>
+            `}
           </div>
         </div>`}
       </main>
@@ -1398,6 +1416,7 @@ function renderCheckoutPaymentPanel(slug){
 }
 
 async function doCheckout(slug){
+  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate('/conta/entrar'); return; }
   const store = PUBLIC_STORE;
   const prods = PUBLIC_PRODS;
   const cart = getCart(slug);
@@ -1427,6 +1446,7 @@ async function doCheckout(slug){
 }
 
 async function doCheckoutPixAutomatico(slug){
+  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate('/conta/entrar'); return; }
   const store = PUBLIC_STORE;
   const prods = PUBLIC_PRODS;
   const cart = getCart(slug);
@@ -1705,7 +1725,7 @@ async function finishCustomerSignup({name, phone, email}){
   MY_CUSTOMER = profile;
   try{ await sb.functions.invoke('link-customer-orders', {body:{}}); }catch(e){ /* não crítico: se falhar, pedidos antigos só não aparecem ainda */ }
   toast(`Conta criada! Bem-vindo(a) à Vitrina.`, 'success');
-  navigate('/conta');
+  navigate(popLoginReturn()||'/conta');
 }
 
 async function viewCustomerAccount(){
@@ -2484,6 +2504,7 @@ document.addEventListener('click', function(e){
     case 'cart-qty-dec': { const cart=getCart(slug); const l=cart.find(x=>x.id===id); if(l){ if(l.qty<=1){ removeFromCart(slug,id); } else { setCartQty(slug, PUBLIC_PRODS, id, l.qty-1); } viewCart(slug); } break; }
     case 'cart-qty-inc': { const cart=getCart(slug); const l=cart.find(x=>x.id===id); if(l){ setCartQty(slug, PUBLIC_PRODS, id, l.qty+1); viewCart(slug); } break; }
     case 'cart-remove': removeFromCart(slug, id); viewCart(slug); break;
+    case 'goto-login-from-cart': { rememberLoginReturn('/loja/'+slug+'/carrinho'); navigate(t.getAttribute('href').slice(1)); break; }
     case 'checkout-whatsapp': {
       const method = ($('input[name="payment"]:checked')||{}).value || 'PIX';
       if(method==='PIX' && PUBLIC_STORE && PUBLIC_STORE.mp_enabled){ doCheckoutPixAutomatico(slug); } else { doCheckout(slug); }
@@ -2702,7 +2723,7 @@ document.addEventListener('submit', async function(e){
         if(MY_STORE){ toast('Bem-vindo(a) de volta!', 'success'); navigate('/admin/dashboard'); break; }
         MY_CUSTOMER = await dbGetCustomerProfile(session.user.id).catch(()=>null);
         toast('Bem-vindo(a) de volta!', 'success');
-        navigate(MY_CUSTOMER ? '/conta' : '/conta/completar-cadastro');
+        navigate(MY_CUSTOMER ? (popLoginReturn()||'/conta') : '/conta/completar-cadastro');
         break;
       }
       case 'form-customer-signup': {
