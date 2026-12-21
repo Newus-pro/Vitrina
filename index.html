@@ -520,6 +520,17 @@ function gradFor(seed){ return GRADS[hashStr(seed)%GRADS.length]; }
 function fmtBRL(v){ return (Number(v)||0).toLocaleString('pt-BR', {style:'currency', currency:'BRL'}); }
 function fmtDate(iso){ const d=new Date(iso); return d.toLocaleDateString('pt-BR', {day:'2-digit', month:'2-digit', year:'numeric'}); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// Normaliza número de WhatsApp pra sempre incluir o código do país (55), removendo
+// o "0" de operadora que algumas pessoas ainda digitam na frente (ex.: 011...).
+// Sem isso, tanto os links wa.me quanto o envio pela Z-API podem falhar silenciosamente
+// ou cair no número errado.
+function normalizeBRPhone(raw){
+  let d = String(raw||'').replace(/\D/g,'');
+  if(!d) return d;
+  if((d.length===11 || d.length===12) && d[0]==='0') d = d.slice(1);
+  if(d.length===10 || d.length===11) d = '55'+d;
+  return d;
+}
 function $(sel, root){ return (root||document).querySelector(sel); }
 function $all(sel, root){ return Array.from((root||document).querySelectorAll(sel)); }
 function effPrice(p){ return p.promo_price!=null ? Number(p.promo_price) : Number(p.price); }
@@ -1313,7 +1324,7 @@ async function doCheckout(slug){
   const cart = getCart(slug);
   if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
   const name = $('#ck-name') ? $('#ck-name').value : '';
-  const phone = ($('#ck-phone') ? $('#ck-phone').value : '').replace(/\D/g,'');
+  const phone = normalizeBRPhone($('#ck-phone') ? $('#ck-phone').value : '');
   if(!phone){ toast('Informe seu WhatsApp para continuar.', 'error'); return; }
   const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
   const paymentMethod = ($('input[name="payment"]:checked')||{}).value || 'PIX';
@@ -1341,7 +1352,7 @@ async function doCheckoutPixAutomatico(slug){
   const cart = getCart(slug);
   if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
   const name = $('#ck-name') ? $('#ck-name').value : '';
-  const phone = ($('#ck-phone') ? $('#ck-phone').value : '').replace(/\D/g,'');
+  const phone = normalizeBRPhone($('#ck-phone') ? $('#ck-phone').value : '');
   if(!phone){ toast('Informe seu WhatsApp para continuar.', 'error'); return; }
   const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
   const notes = $('#ck-notes') ? $('#ck-notes').value : '';
@@ -2473,7 +2484,7 @@ document.addEventListener('submit', async function(e){
         setBusy(submitBtn, 'Salvando…');
         const patch = {
           name: $('#cf-name').value.trim() || MY_STORE.name, tagline: $('#cf-tagline').value.trim(),
-          description: $('#cf-desc').value.trim(), whatsapp: $('#cf-wpp').value.replace(/\D/g,''),
+          description: $('#cf-desc').value.trim(), whatsapp: normalizeBRPhone($('#cf-wpp').value),
           email: $('#cf-email').value.trim(), instagram: $('#cf-insta').value.trim(), address: $('#cf-addr').value.trim(),
           pix_key_type: $('#cf-pix-type').value, pix_key: $('#cf-pix-key').value.trim(),
           pix_receiver_name: $('#cf-pix-name').value.trim(), pix_receiver_city: $('#cf-pix-city').value.trim(),
@@ -2493,7 +2504,7 @@ document.addEventListener('submit', async function(e){
       case 'form-whatsapp-notify': {
         setBusy(submitBtn, 'Testando e salvando…');
         const { data, error } = await sb.functions.invoke('save-whatsapp-notify', {body:{
-          notify_phone: $('#wn-phone').value,
+          notify_phone: normalizeBRPhone($('#wn-phone').value),
           omni_channel_id: $('#wn-channel').value.trim(),
           omni_secret_key: $('#wn-secret').value.trim(),
         }});
