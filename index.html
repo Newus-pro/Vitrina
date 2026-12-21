@@ -1490,8 +1490,7 @@ function pixWaitModal({orderId, total, qrCode, qrImage, waUrl, slug}){
         <button type="button" class="btn btn-outline btn-sm btn-block" style="margin-top:8px;" data-action="copy-pix-wait-code">Copiar código Pix (copia e cola)</button>
         <p id="pix-wait-status" style="text-align:center;font-size:.8rem;color:var(--text-muted);margin-top:14px;">⏳ Aguardando confirmação do pagamento…</p>
         <div class="modal-actions">
-          <button class="btn btn-ghost" data-action="pix-cancel-wait">Fechar</button>
-          <button class="btn btn-outline" data-action="pix-finalize-anyway" data-slug="${esc(slug)}" data-url="${esc(waUrl)}">Avisar a loja pelo WhatsApp</button>
+          <button class="btn btn-ghost btn-block" data-action="pix-cancel-wait">Fechar</button>
         </div>
       </div>
     </div>`);
