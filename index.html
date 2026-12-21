@@ -1245,6 +1245,7 @@ async function viewCart(slug){
             <div class="summary-row"><span>Subtotal</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
             <div class="summary-total"><span>Total</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
             <div class="field-group"><label for="ck-name">Nome do cliente (opcional)</label><input id="ck-name" type="text" placeholder="Seu nome"></div>
+            <div class="field-group"><label for="ck-phone">Seu WhatsApp</label><input id="ck-phone" type="tel" required placeholder="(11) 99999-8888"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usado só para a loja te avisar quando o pagamento for confirmado.</div></div>
             <div class="field-group"><label>Forma de entrega ou retirada</label>
               <div class="radio-row">
                 <label class="radio-pill selected"><input type="radio" name="delivery" value="Entrega" checked>Entrega</label>
@@ -1312,6 +1313,8 @@ async function doCheckout(slug){
   const cart = getCart(slug);
   if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
   const name = $('#ck-name') ? $('#ck-name').value : '';
+  const phone = ($('#ck-phone') ? $('#ck-phone').value : '').replace(/\D/g,'');
+  if(!phone){ toast('Informe seu WhatsApp para continuar.', 'error'); return; }
   const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
   const paymentMethod = ($('input[name="payment"]:checked')||{}).value || 'PIX';
   const notes = $('#ck-notes') ? $('#ck-notes').value : '';
@@ -1320,7 +1323,7 @@ async function doCheckout(slug){
   const url = `https://wa.me/${(store.whatsapp||'').replace(/\D/g,'')}?text=${encodeURIComponent(msg)}`;
   try{
     await dbCreateOrder({
-      store_id: store.id, customer_name: name||'Não informado', delivery, notes, payment_method: paymentMethod,
+      store_id: store.id, customer_name: name||'Não informado', customer_phone: phone, delivery, notes, payment_method: paymentMethod,
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
     });
@@ -1338,6 +1341,8 @@ async function doCheckoutPixAutomatico(slug){
   const cart = getCart(slug);
   if(!cart.length){ toast('Seu carrinho está vazio.', 'error'); return; }
   const name = $('#ck-name') ? $('#ck-name').value : '';
+  const phone = ($('#ck-phone') ? $('#ck-phone').value : '').replace(/\D/g,'');
+  if(!phone){ toast('Informe seu WhatsApp para continuar.', 'error'); return; }
   const delivery = ($('input[name="delivery"]:checked')||{}).value || 'Entrega';
   const notes = $('#ck-notes') ? $('#ck-notes').value : '';
   const total = cartTotal(slug, prods);
@@ -1353,7 +1358,7 @@ async function doCheckoutPixAutomatico(slug){
     const orderId = (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c=>{ const r=Math.random()*16|0; return (c==='x'?r:(r&0x3|0x8)).toString(16); }));
     const {error: insErr} = await sb.from('orders').insert({
       id: orderId,
-      store_id: store.id, customer_name: name||'Não informado', delivery, notes, payment_method: 'PIX',
+      store_id: store.id, customer_name: name||'Não informado', customer_phone: phone, delivery, notes, payment_method: 'PIX',
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
     });
@@ -1994,7 +1999,7 @@ function orderItemsModal(order){
     <div class="modal-overlay" data-action="modal-close-bg">
       <div class="modal-box" role="dialog" aria-modal="true" style="max-width:480px;">
         <h3>Pedido de ${esc(order.customer_name||'Cliente')}</h3>
-        <p style="color:var(--text-muted);font-size:.85rem;margin-bottom:14px;">${fmtDate(order.created_at)} · Entrega: ${esc(order.delivery)}</p>
+        <p style="color:var(--text-muted);font-size:.85rem;margin-bottom:14px;">${fmtDate(order.created_at)} · Entrega: ${esc(order.delivery)}${order.customer_phone?` · WhatsApp: ${esc(order.customer_phone)}`:''}</p>
         <div style="max-height:300px;overflow-y:auto;margin-bottom:14px;">
           ${(order.items||[]).map(i=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:.88rem;">
             <span>${esc(i.name)} <span class="mono" style="color:var(--text-faint);">x${i.qty}</span></span>
@@ -2003,6 +2008,16 @@ function orderItemsModal(order){
         </div>
         ${order.notes ? `<p style="font-size:.85rem;color:var(--text-muted);margin-bottom:14px;"><b>Observações:</b> ${esc(order.notes)}</p>` : ''}
         <div class="summary-total" style="margin-bottom:16px;"><span>Total</span><span class="tnum">${fmtBRL(order.total)}</span></div>
+        ${(order.payment_status||'Pendente')==='Pago' ? (
+          order.customer_phone ? `
+          <div class="card" style="padding:12px 14px;margin-bottom:14px;background:var(--surface-alt);border-color:transparent;">
+            <button type="button" class="btn btn-outline btn-sm btn-block" id="order-notify-customer-btn" data-action="notify-customer-paid" data-id="${order.id}">📲 ${order.customer_notified_at?'Reenviar confirmação ao cliente':'Avisar cliente no WhatsApp'}</button>
+            ${order.customer_notified_at ? `<p style="font-size:.74rem;color:var(--text-faint);margin-top:6px;text-align:center;">Avisado em ${fmtDate(order.customer_notified_at)}</p>` : ''}
+          </div>` : `
+          <div class="card" style="padding:12px 14px;margin-bottom:14px;background:var(--surface-alt);border-color:transparent;">
+            <p style="font-size:.78rem;color:var(--text-muted);">Este pedido não tem o WhatsApp do cliente cadastrado (pedidos feitos antes desse recurso).</p>
+          </div>`
+        ) : ''}
         <div class="modal-actions"><button class="btn btn-primary" data-action="modal-close">Fechar</button></div>
       </div>
     </div>`);
@@ -2271,6 +2286,23 @@ document.addEventListener('click', function(e){
     case 'trigger-logo-upload': $('#pz-logo-file').click(); break;
     case 'logo-remove': logoDraftUrl = null; refreshLogoPreviewUI(); break;
     case 'order-view-items': { const o = ADMIN_ORDERS.find(x=>x.id===id); if(o) orderItemsModal(o); break; }
+    case 'notify-customer-paid': {
+      const btn = t; const prevText = btn.textContent;
+      btn.disabled = true; btn.textContent = 'Enviando…';
+      sb.functions.invoke('notify-customer-payment', {body:{order_id:id}}).then(async ({data, error})=>{
+        if(error || !data || data.error){
+          btn.disabled = false; btn.textContent = prevText;
+          const msg = (data && data.error) || (error ? await fnErrorMessage(error) : '') || 'Não consegui enviar.';
+          toast(msg, 'error');
+          return;
+        }
+        const o = ADMIN_ORDERS.find(x=>x.id===id);
+        if(o) o.customer_notified_at = new Date().toISOString();
+        toast('Cliente avisado no WhatsApp! 🎉', 'success');
+        closeModal();
+      }).catch(async err=>{ btn.disabled = false; btn.textContent = prevText; toast(await fnErrorMessage(err), 'error'); });
+      break;
+    }
     case 'img-primary': { const i=parseInt(t.dataset.i); const [im]=formDraftImages.splice(i,1); formDraftImages.unshift(im); $('#pf-img-list').innerHTML = renderImgList(); renderProductPreview(); break; }
     case 'img-remove': { const i=parseInt(t.dataset.i); formDraftImages.splice(i,1); $('#pf-img-list').innerHTML = renderImgList(); renderProductPreview(); break; }
 
