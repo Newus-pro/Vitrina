@@ -1327,14 +1327,20 @@ async function doCheckoutPixAutomatico(slug){
   const btn = $('[data-action="checkout-whatsapp"]');
   if(btn){ btn.disabled = true; btn.textContent = 'Gerando código Pix…'; }
   try{
-    const {data: order, error: insErr} = await sb.from('orders').insert({
+    // Geramos o id do pedido no próprio cliente (em vez de pedir pro insert devolver
+    // a linha com .select()): clientes anônimos não têm permissão de leitura (SELECT)
+    // em "orders" — só o dono da loja tem — e o Postgres exige essa permissão pra
+    // devolver a linha via RETURNING, mesmo sendo um INSERT. Sem .select(), não precisa.
+    const orderId = (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c=>{ const r=Math.random()*16|0; return (c==='x'?r:(r&0x3|0x8)).toString(16); }));
+    const {error: insErr} = await sb.from('orders').insert({
+      id: orderId,
       store_id: store.id, customer_name: name||'Não informado', delivery, notes, payment_method: 'PIX',
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
-    }).select().single();
+    });
     if(insErr) throw insErr;
     dbLogEvent(store.id, 'whatsapp_click', null);
-    const {data: charge, error: fnErr} = await sb.functions.invoke('create-pix-charge', {body:{order_id: order.id}});
+    const {data: charge, error: fnErr} = await sb.functions.invoke('create-pix-charge', {body:{order_id: orderId}});
     if(fnErr || !charge || charge.error){
       // Não bloqueia o cliente: o pedido já existe, segue pelo WhatsApp tradicional.
       clearCart(slug);
@@ -1345,7 +1351,7 @@ async function doCheckoutPixAutomatico(slug){
     }
     clearCart(slug);
     viewCart(slug);
-    pixWaitModal({orderId: order.id, total, qrCode: charge.qr_code, qrImage: charge.qr_code_base64, waUrl, slug});
+    pixWaitModal({orderId, total, qrCode: charge.qr_code, qrImage: charge.qr_code_base64, waUrl, slug});
   }catch(e){
     console.error('Falha ao gerar pagamento Pix automático:', e);
     toast(friendlyError(e), 'error');
