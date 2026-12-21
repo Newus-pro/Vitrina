@@ -500,6 +500,8 @@ try{
 /* ---------------- ESTADO EM MEMÓRIA (por aba) ---------------- */
 let SESSION = null;      // sessão de auth atual (ou null)
 let MY_STORE = null;     // linha da tabela stores do usuário logado
+let MY_CUSTOMER = null;  // linha da tabela customer_profiles do cliente logado (conta do comprador)
+let CUSTOMER_ORDERS = []; // pedidos do cliente logado, pra achar pelo id ao abrir o modal de detalhe
 let PUBLIC_STORE = null; // loja carregada para visita pública (por slug)
 let PUBLIC_CATS = [];
 let PUBLIC_PRODS = [];
@@ -699,6 +701,21 @@ async function dbUpdateOrder(id, patch){
   if(error) throw error;
   return data;
 }
+async function dbGetCustomerProfile(userId){
+  const {data, error} = await sb.from('customer_profiles').select('*').eq('id', userId).maybeSingle();
+  if(error) throw error;
+  return data;
+}
+async function dbUpsertCustomerProfile(fields){
+  const {data, error} = await sb.from('customer_profiles').upsert(fields).select().single();
+  if(error) throw error;
+  return data;
+}
+async function dbGetMyOrders(userId){
+  const {data, error} = await sb.from('orders').select('*, stores(name, slug, whatsapp, logo_url)').eq('customer_user_id', userId).order('created_at', {ascending:false}).limit(200);
+  if(error) throw error;
+  return data||[];
+}
 async function dbGetEvents(storeId){
   const {data, error} = await sb.from('store_events').select('*').eq('store_id', storeId).order('created_at', {ascending:false}).limit(2000);
   if(error) throw error;
@@ -729,8 +746,12 @@ async function authSignIn(email, password){
   return data;
 }
 async function authSignOut(){ await sb.auth.signOut(); }
-async function authRequestReset(email){
-  const redirectTo = location.origin + location.pathname + '#/admin/nova-senha';
+async function authRequestReset(email, ctx){
+  // "ctx" diz se foi pedido pela tela de lojista ou de cliente — o Supabase reescreve
+  // a URL de redirecionamento, então guardamos essa escolha no localStorage (sobrevive
+  // ao redirect completo) pra abrir a tela de nova senha certa quando o link for aberto.
+  try{ localStorage.setItem('vitrina_recovery_ctx', ctx||'store'); }catch(e){}
+  const redirectTo = location.origin + location.pathname + '#/' + (ctx==='customer'?'conta':'admin') + '/nova-senha';
   const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo});
   if(error) throw error;
 }
@@ -746,6 +767,19 @@ function stashPendingStore(email, fields){
 function popPendingStore(email){
   try{
     const k = 'vitrina_pending_'+email.toLowerCase();
+    const raw = localStorage.getItem(k);
+    if(raw){ localStorage.removeItem(k); return JSON.parse(raw); }
+  }catch(e){}
+  return null;
+}
+
+/* pendências de criação de conta de CLIENTE (mesma ideia, quando o signup exige confirmação por e-mail) */
+function stashPendingCustomer(email, fields){
+  try{ localStorage.setItem('vitrina_pending_customer_'+email.toLowerCase(), JSON.stringify(fields)); }catch(e){}
+}
+function popPendingCustomer(email){
+  try{
+    const k = 'vitrina_pending_customer_'+email.toLowerCase();
     const raw = localStorage.getItem(k);
     if(raw){ localStorage.removeItem(k); return JSON.parse(raw); }
   }catch(e){}
@@ -920,6 +954,12 @@ const ROUTES = [
   {re:/^\/admin\/analytics$/, fn: adminGuard(()=>viewAdminAnalytics())},
   {re:/^\/admin\/configuracoes$/, fn: adminGuard(()=>viewAdminSettings())},
   {re:/^\/admin\/personalizacao$/, fn: adminGuard(()=>viewAdminPersonalization())},
+  {re:/^\/conta\/entrar$/, fn:()=>viewCustomerLogin()},
+  {re:/^\/conta\/cadastro$/, fn:()=>viewCustomerSignup()},
+  {re:/^\/conta\/recuperar$/, fn:()=>viewCustomerRecover()},
+  {re:/^\/conta\/nova-senha$/, fn:()=>viewCustomerNewPassword()},
+  {re:/^\/conta\/completar-cadastro$/, fn:()=>customerGuardSession(viewCustomerCompleteSignup)()},
+  {re:/^\/conta$/, fn: customerGuard(()=>viewCustomerAccount())},
 ];
 
 function adminGuardSession(fn){
@@ -932,6 +972,19 @@ function adminGuard(fn){
   return function(m){
     if(!SESSION){ navigate('/admin/login'); return; }
     if(!MY_STORE){ navigate('/admin/completar-cadastro'); return; }
+    fn(m);
+  };
+}
+function customerGuardSession(fn){
+  return function(m){
+    if(!SESSION){ navigate('/conta/entrar'); return; }
+    fn(m);
+  };
+}
+function customerGuard(fn){
+  return function(m){
+    if(!SESSION){ navigate('/conta/entrar'); return; }
+    if(!MY_CUSTOMER){ navigate('/conta/completar-cadastro'); return; }
     fn(m);
   };
 }
@@ -984,6 +1037,7 @@ function storeHeader(store, cats, activeCat){
       <div class="store-header-actions">
         <button class="icon-btn" data-action="header-whatsapp" data-slug="${slug}" title="Falar no WhatsApp" aria-label="Falar no WhatsApp">💬</button>
         <button class="icon-btn" data-action="header-share" data-slug="${slug}" title="Compartilhar catálogo" aria-label="Compartilhar catálogo">↗</button>
+        <a class="icon-btn" href="${!SESSION?'#/conta/entrar':(MY_STORE?'#/admin/dashboard':'#/conta')}" title="${!SESSION?'Entrar / Meus pedidos':(MY_STORE?'Painel da loja':'Meus pedidos')}" aria-label="Minha conta">${MY_STORE?'⚙️':'👤'}</a>
         <a class="icon-btn cart-fab" href="#/loja/${slug}/carrinho" title="Carrinho" aria-label="Carrinho">
           🛒<span id="cart-badge" class="cart-count" style="display:${cartCount(slug)>0?'flex':'none'}">${cartCount(slug)}</span>
         </a>
@@ -1012,11 +1066,12 @@ function storeHeader(store, cats, activeCat){
   </header>`;
 }
 function mobileTabbar(slug, active){
+  const acctHref = !SESSION ? '#/conta/entrar' : (MY_STORE ? '#/admin/dashboard' : '#/conta');
   const tabs = [
     {k:'loja', href:`#/loja/${slug}`, icon:'🏬', label:'Catálogo'},
     {k:'busca', href:`#/loja/${slug}`, icon:'🔍', label:'Buscar'},
     {k:'carrinho', href:`#/loja/${slug}/carrinho`, icon:'🛒', label:'Carrinho'},
-    {k:'admin', href:'#/admin/login', icon:'⚙️', label:'Admin'},
+    {k:'conta', href:acctHref, icon: MY_STORE?'⚙️':'👤', label: MY_STORE?'Painel':'Conta'},
   ];
   return `<nav class="mobile-tabbar">${tabs.map(t=>`<a href="${t.href}" class="${active===t.k?'active':''}"><span class="mi">${t.icon}</span>${t.label}</a>`).join('')}</nav>`;
 }
@@ -1278,8 +1333,8 @@ async function viewCart(slug){
           <div class="card cart-summary">
             <div class="summary-row"><span>Subtotal</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
             <div class="summary-total"><span>Total</span><span class="tnum">${fmtBRL(cartTotal(slug,prods))}</span></div>
-            <div class="field-group"><label for="ck-name">Nome do cliente (opcional)</label><input id="ck-name" type="text" placeholder="Seu nome"></div>
-            <div class="field-group"><label for="ck-phone">Seu WhatsApp</label><input id="ck-phone" type="tel" required placeholder="(11) 99999-8888"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usado só para a loja te avisar quando o pagamento for confirmado.</div></div>
+            <div class="field-group"><label for="ck-name">Nome do cliente (opcional)</label><input id="ck-name" type="text" placeholder="Seu nome" value="${esc(MY_CUSTOMER?.name||'')}"></div>
+            <div class="field-group"><label for="ck-phone">Seu WhatsApp</label><input id="ck-phone" type="tel" required placeholder="(11) 99999-8888" value="${esc(MY_CUSTOMER?.phone||'')}"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usado só para a loja te avisar quando o pagamento for confirmado.${MY_CUSTOMER?' Já associamos este pedido à sua conta — ele vai aparecer em "Meus pedidos".':''}</div></div>
             <div class="field-group"><label>Forma de entrega ou retirada</label>
               <div class="radio-row">
                 <label class="radio-pill selected"><input type="radio" name="delivery" value="Entrega" checked>Entrega</label>
@@ -1359,6 +1414,7 @@ async function doCheckout(slug){
   try{
     await dbCreateOrder({
       store_id: store.id, customer_name: name||'Não informado', customer_phone: phone, delivery, notes, payment_method: paymentMethod,
+      customer_user_id: (SESSION && SESSION.user) ? SESSION.user.id : null,
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
     });
@@ -1394,6 +1450,7 @@ async function doCheckoutPixAutomatico(slug){
     const {error: insErr} = await sb.from('orders').insert({
       id: orderId,
       store_id: store.id, customer_name: name||'Não informado', customer_phone: phone, delivery, notes, payment_method: 'PIX',
+      customer_user_id: (SESSION && SESSION.user) ? SESSION.user.id : null,
       items: cart.map(l=>{ const p=prods.find(x=>x.id===l.id); return {id:l.id, name:p?p.name:'', qty:l.qty, price:p?effPrice(p):0}; }),
       total, status:'Novo'
     });
@@ -1558,6 +1615,163 @@ async function finishStoreCreation({storeName, ownerName, email, withSample}){
   if(withSample){ await seedSampleData(store.id); }
   toast(`Loja "${storeName}" criada! Bem-vindo(a) à Vitrina.`, 'success');
   navigate('/admin/dashboard');
+}
+
+/* ---------------- CONTA DO CLIENTE (login/cadastro/histórico de pedidos) ---------------- */
+function viewCustomerLogin(){
+  resetBrandColors();
+  mount(`<div class="auth-shell"><div class="card auth-card">
+    <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+    <h2>Entrar na minha conta</h2>
+    <p class="sub">Veja seus pedidos e o status da entrega</p>
+    <form data-action="form-customer-login">
+      <div class="field-group" style="margin-top:0;"><label for="cl-email">E-mail</label><input id="cl-email" type="email" required autocomplete="email"></div>
+      <div class="field-group"><label for="cl-pass">Senha</label><input id="cl-pass" type="password" placeholder="••••••••" required autocomplete="current-password"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:20px;" type="submit" id="cl-submit">Entrar</button>
+    </form>
+    <div class="auth-links">
+      <a href="#/conta/recuperar">Esqueci minha senha</a> · <a href="#/conta/cadastro">Criar minha conta</a>
+    </div>
+    <div class="auth-links" style="margin-top:10px;font-size:.78rem;color:var(--text-faint);">É lojista? <a href="#/admin/login">Entrar no painel da loja</a></div>
+  </div></div>`);
+}
+
+function viewCustomerSignup(){
+  resetBrandColors();
+  mount(`<div class="auth-shell"><div class="card auth-card">
+    <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+    <h2>Criar minha conta</h2>
+    <p class="sub">Acompanhe seus pedidos e o status da entrega em qualquer loja da Vitrina</p>
+    <form data-action="form-customer-signup">
+      <div class="field-group" style="margin-top:0;"><label for="cs2-name">Seu nome</label><input id="cs2-name" required placeholder="Como podemos te chamar"></div>
+      <div class="field-group"><label for="cs2-phone">Seu WhatsApp</label><input id="cs2-phone" type="tel" required placeholder="(11) 99999-8888"><div class="field-hint" style="font-size:.74rem;color:var(--text-faint);margin-top:4px;">Usamos pra já vincular pedidos que você fez antes de ter conta.</div></div>
+      <div class="field-group"><label for="cs2-email">E-mail</label><input id="cs2-email" type="email" required autocomplete="email" placeholder="voce@email.com"></div>
+      <div class="field-group"><label for="cs2-pass">Crie uma senha</label><input id="cs2-pass" type="password" required autocomplete="new-password" placeholder="mínimo 6 caracteres" minlength="6"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:16px;" type="submit" id="cs2-submit">Criar minha conta</button>
+    </form>
+    <div class="auth-links">Já tem uma conta? <a href="#/conta/entrar">Entrar</a></div>
+  </div></div>`);
+}
+
+function viewCustomerRecover(){
+  resetBrandColors();
+  mount(`<div class="auth-shell"><div class="card auth-card">
+    <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+    <h2>Recuperar senha</h2>
+    <p class="sub">Informe seu e-mail para receber o link de redefinição</p>
+    <form data-action="form-customer-recover">
+      <div class="field-group" style="margin-top:0;"><label for="rc2-email">E-mail cadastrado</label><input id="rc2-email" type="email" required placeholder="voce@email.com"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:20px;" type="submit" id="rc2-submit">Enviar link de recuperação</button>
+    </form>
+    <div class="auth-links"><a href="#/conta/entrar">← Voltar para o login</a></div>
+  </div></div>`);
+}
+
+function viewCustomerNewPassword(){
+  resetBrandColors();
+  mount(`<div class="auth-shell"><div class="card auth-card">
+    <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+    <h2>Defina uma nova senha</h2>
+    <p class="sub">${SESSION? 'Escolha a nova senha da sua conta.' : 'Abra o link mais recente que enviamos para o seu e-mail para continuar.'}</p>
+    ${SESSION ? `
+    <form data-action="form-customer-new-password">
+      <div class="field-group" style="margin-top:0;"><label for="np2-pass">Nova senha</label><input id="np2-pass" type="password" required minlength="6" placeholder="mínimo 6 caracteres"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:20px;" type="submit" id="np2-submit">Salvar nova senha</button>
+    </form>` : `<a class="btn btn-outline btn-block" href="#/conta/recuperar">Pedir novo link</a>`}
+  </div></div>`);
+}
+
+/* fallback: sessão existe mas o perfil de cliente ainda não foi concluído (ex.: confirmação de e-mail pendente) */
+async function viewCustomerCompleteSignup(){
+  if(MY_CUSTOMER){ navigate('/conta'); return; }
+  const pending = SESSION ? popPendingCustomer(SESSION.user.email) : null;
+  if(pending){
+    try{ await finishCustomerSignup(pending); return; }catch(e){ toast(friendlyError(e), 'error'); }
+  }
+  mount(`<div class="auth-shell"><div class="card auth-card">
+    <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+    <h2>Só mais um passo</h2>
+    <p class="sub">Confirme seu nome e WhatsApp para ativar sua conta.</p>
+    <form data-action="form-customer-complete-signup">
+      <div class="field-group" style="margin-top:0;"><label for="ccs-name">Seu nome</label><input id="ccs-name" required placeholder="Como podemos te chamar"></div>
+      <div class="field-group"><label for="ccs-phone">Seu WhatsApp</label><input id="ccs-phone" type="tel" required placeholder="(11) 99999-8888"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:16px;" type="submit">Concluir cadastro</button>
+    </form>
+  </div></div>`);
+}
+
+async function finishCustomerSignup({name, phone, email}){
+  const normPhone = normalizeBRPhone(phone);
+  const profile = await dbUpsertCustomerProfile({id: SESSION.user.id, name: name||null, phone: normPhone});
+  MY_CUSTOMER = profile;
+  try{ await sb.functions.invoke('link-customer-orders', {body:{}}); }catch(e){ /* não crítico: se falhar, pedidos antigos só não aparecem ainda */ }
+  toast(`Conta criada! Bem-vindo(a) à Vitrina.`, 'success');
+  navigate('/conta');
+}
+
+async function viewCustomerAccount(){
+  viewLoadingFull();
+  try{
+    sb.functions.invoke('link-customer-orders', {body:{}}).catch(()=>{}); // vincula de novo em segundo plano (pedidos antigos que ainda não tinham sido linkados)
+    const orders = await dbGetMyOrders(SESSION.user.id);
+    CUSTOMER_ORDERS = orders;
+    mount(`<main class="wrap" style="padding:28px 0 60px;max-width:760px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h2 style="margin:0;">Meus pedidos</h2>
+          <p style="color:var(--text-muted);font-size:.85rem;margin-top:4px;">${esc(MY_CUSTOMER?.name||'')}${MY_CUSTOMER?.phone?` · ${esc(MY_CUSTOMER.phone)}`:''}</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-action="customer-logout">Sair</button>
+      </div>
+      ${!orders.length ? `
+        <div class="empty-state"><div class="ei">🧾</div><h3>Você ainda não tem pedidos</h3><p>Assim que você comprar em alguma loja da Vitrina usando este telefone, o pedido aparece aqui.</p></div>
+      ` : orders.map(o=>`
+        <div class="card" style="padding:16px 18px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;cursor:pointer;" data-action="customer-order-view" data-id="${o.id}">
+          <div>
+            <div style="font-weight:600;">${esc(o.stores?.name||'Loja')}</div>
+            <div style="font-size:.8rem;color:var(--text-muted);">${fmtDate(o.created_at)} · ${(o.items||[]).reduce((s,i)=>s+i.qty,0)} itens · ${esc(o.delivery||'')}</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="tnum" style="font-weight:600;">${fmtBRL(o.total)}</div>
+            <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;justify-content:flex-end;">
+              <span class="badge ${o.payment_status==='Pago'?'badge-success':'badge-warning'}" style="font-size:.7rem;">${esc(o.payment_status||'Pendente')}</span>
+              <span class="badge badge-neutral" style="font-size:.7rem;">${esc(o.status||'Novo')}</span>
+            </div>
+          </div>
+        </div>
+      `).join('')}
+    </main>`);
+  }catch(e){
+    mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar seus pedidos</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`);
+  }
+}
+
+function customerOrderModal(order){
+  const store = order.stores || {};
+  document.body.insertAdjacentHTML('beforeend', `
+    <div class="modal-overlay" data-action="modal-close-bg">
+      <div class="modal-box" role="dialog" aria-modal="true" style="max-width:480px;">
+        <h3>${esc(store.name||'Pedido')}</h3>
+        <p style="color:var(--text-muted);font-size:.85rem;margin-bottom:14px;">${fmtDate(order.created_at)} · Entrega: ${esc(order.delivery||'')}</p>
+        <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+          <span class="badge ${order.payment_status==='Pago'?'badge-success':'badge-warning'}">Pagamento: ${esc(order.payment_status||'Pendente')}</span>
+          <span class="badge badge-neutral">Status: ${esc(order.status||'Novo')}</span>
+        </div>
+        <div style="max-height:260px;overflow-y:auto;margin-bottom:14px;">
+          ${(order.items||[]).length ? (order.items||[]).map(i=>`<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);font-size:.88rem;">
+            <span>${esc(i.name)} <span class="mono" style="color:var(--text-faint);">x${i.qty}</span></span>
+            <span class="mono">${fmtBRL(i.price*i.qty)}</span>
+          </div>`).join('') : '<p style="font-size:.85rem;color:var(--text-muted);">Itens não registrados neste pedido.</p>'}
+        </div>
+        ${order.notes ? `<p style="font-size:.85rem;color:var(--text-muted);margin-bottom:14px;"><b>Observações:</b> ${esc(order.notes)}</p>` : ''}
+        <div class="summary-total" style="margin-bottom:16px;"><span>Total</span><span class="tnum">${fmtBRL(order.total)}</span></div>
+        <div class="modal-actions">
+          ${store.whatsapp ? `<a class="btn btn-outline" target="_blank" rel="noopener" href="https://wa.me/${esc((store.whatsapp||'').replace(/\D/g,''))}">💬 Falar com a loja</a>` : ''}
+          ${store.slug ? `<a class="btn btn-outline" href="#/loja/${esc(store.slug)}">Ver catálogo</a>` : ''}
+          <button class="btn btn-primary" data-action="modal-close">Fechar</button>
+        </div>
+      </div>
+    </div>`);
 }
 
 async function seedSampleData(storeId){
@@ -2296,6 +2510,8 @@ document.addEventListener('click', function(e){
     case 'pix-cancel-wait': closeModal(); break;
 
     case 'admin-logout': authSignOut().then(()=>{ MY_STORE=null; navigate('/admin/login'); }); break;
+    case 'customer-logout': authSignOut().then(()=>{ MY_CUSTOMER=null; CUSTOMER_ORDERS=[]; navigate('/conta/entrar'); }); break;
+    case 'customer-order-view': { const o = CUSTOMER_ORDERS.find(x=>x.id===id); if(o) customerOrderModal(o); break; }
     case 'toggle-sidebar': $('#admin-sidebar').classList.toggle('open'); break;
     case 'toggle-switch': t.classList.toggle('on'); break;
     case 'copy-store-link': shareLink(location.origin+location.pathname+'#/loja/'+MY_STORE.slug, MY_STORE.name); break;
@@ -2479,6 +2695,62 @@ document.addEventListener('submit', async function(e){
         navigate(MY_STORE ? '/admin/dashboard' : '/admin/completar-cadastro');
         break;
       }
+      case 'form-customer-login': {
+        setBusy(submitBtn, 'Entrando…');
+        const {session} = await authSignIn($('#cl-email').value.trim(), $('#cl-pass').value);
+        SESSION = session;
+        MY_STORE = await dbGetMyStore(session.user.id).catch(()=>null);
+        if(MY_STORE){ toast('Bem-vindo(a) de volta!', 'success'); navigate('/admin/dashboard'); break; }
+        MY_CUSTOMER = await dbGetCustomerProfile(session.user.id).catch(()=>null);
+        toast('Bem-vindo(a) de volta!', 'success');
+        navigate(MY_CUSTOMER ? '/conta' : '/conta/completar-cadastro');
+        break;
+      }
+      case 'form-customer-signup': {
+        const name = $('#cs2-name').value.trim();
+        const phone = $('#cs2-phone').value.trim();
+        const email = $('#cs2-email').value.trim();
+        const pass = $('#cs2-pass').value;
+        if(!name || !phone || !email || pass.length<6){ toast('Preencha todos os campos (senha com 6+ caracteres).', 'error'); return; }
+        setBusy(submitBtn, 'Criando conta…');
+        const {session} = await authSignUp(email, pass);
+        if(session){
+          SESSION = session;
+          await finishCustomerSignup({name, phone, email});
+        } else {
+          stashPendingCustomer(email, {name, phone, email});
+          mount(`<div class="auth-shell"><div class="card auth-card">
+            <div class="auth-logo"><span class="dot"></span>Vitrina</div>
+            <h2>Confirme seu e-mail</h2>
+            <p class="sub">Enviamos um link de confirmação para <b>${esc(email)}</b>. Clique nele e depois volte para fazer login — sua conta será ativada automaticamente.</p>
+            <a class="btn btn-primary btn-block" href="#/conta/entrar">Ir para o login</a>
+          </div></div>`);
+        }
+        break;
+      }
+      case 'form-customer-complete-signup': {
+        const name = $('#ccs-name').value.trim();
+        const phone = $('#ccs-phone').value.trim();
+        if(!name || !phone){ toast('Preencha os dois campos.', 'error'); return; }
+        setBusy(submitBtn, 'Salvando…');
+        await finishCustomerSignup({name, phone, email: SESSION.user.email});
+        break;
+      }
+      case 'form-customer-recover': {
+        setBusy(submitBtn, 'Enviando…');
+        await authRequestReset($('#rc2-email').value.trim(), 'customer');
+        toast('Se este e-mail existir, enviamos um link de recuperação.', 'success');
+        navigate('/conta/entrar');
+        break;
+      }
+      case 'form-customer-new-password': {
+        setBusy(submitBtn, 'Salvando…');
+        await authUpdatePassword($('#np2-pass').value);
+        toast('Senha atualizada com sucesso!', 'success');
+        MY_CUSTOMER = await dbGetCustomerProfile(SESSION.user.id).catch(()=>null);
+        navigate(MY_CUSTOMER ? '/conta' : '/conta/completar-cadastro');
+        break;
+      }
       case 'form-product': {
         setBusy(submitBtn, 'Salvando…');
         const editing = !!t.dataset.id;
@@ -2649,7 +2921,9 @@ async function init(){
   sb.auth.onAuthStateChange((event, session)=>{
     SESSION = session;
     if(event === 'PASSWORD_RECOVERY'){
-      history.replaceState(null, '', location.pathname + location.search + '#/admin/nova-senha');
+      let ctx = 'store';
+      try{ ctx = localStorage.getItem('vitrina_recovery_ctx')||'store'; localStorage.removeItem('vitrina_recovery_ctx'); }catch(e){}
+      history.replaceState(null, '', location.pathname + location.search + '#/' + (ctx==='customer'?'conta':'admin') + '/nova-senha');
       render();
     }
   });
@@ -2658,6 +2932,9 @@ async function init(){
     SESSION = data.session;
     if(SESSION){
       try{ MY_STORE = await dbGetMyStore(SESSION.user.id); }catch(e){ console.error('Falha ao carregar loja:', e); }
+      if(!MY_STORE){
+        try{ MY_CUSTOMER = await dbGetCustomerProfile(SESSION.user.id); }catch(e){ console.error('Falha ao carregar conta de cliente:', e); }
+      }
     }
   }catch(e){ console.error('Falha ao obter sessão:', e); }
   if(!location.hash || location.hash==='#') location.hash = '#/';
