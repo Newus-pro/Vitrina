@@ -785,6 +785,28 @@ function setCartQty(slug, prods, id, qty){
 }
 function removeFromCart(slug, id){ setCart(slug, getCart(slug).filter(l=>l.id!==id)); }
 function clearCart(slug){ setCart(slug, []); }
+
+/* ---------------- PIX EM ANDAMENTO (pra não perder o pedido se o cliente sair da tela) ---------------- */
+function pixPendingKey(slug){ return 'vitrina_pixpending_'+slug; }
+function stashPendingPix(slug, data){ try{ localStorage.setItem(pixPendingKey(slug), JSON.stringify({...data, createdAt: Date.now()})); }catch(e){} }
+function getPendingPix(slug){ try{ return JSON.parse(localStorage.getItem(pixPendingKey(slug))||'null'); }catch(e){ return null; } }
+function clearPendingPix(slug){ try{ localStorage.removeItem(pixPendingKey(slug)); }catch(e){} }
+const pixResumeAttempted = new Set();
+async function maybeResumePixWait(slug){
+  if(pixResumeAttempted.has(slug)) return;
+  pixResumeAttempted.add(slug);
+  const pending = getPendingPix(slug);
+  if(!pending || !pending.orderId) return;
+  // QR Pix expira; depois de muito tempo não faz sentido reabrir um código provavelmente vencido.
+  if(Date.now() - (pending.createdAt||0) > 24*60*60*1000){ clearPendingPix(slug); return; }
+  try{
+    const {data, error} = await sb.functions.invoke('check-pix-status', {body:{order_id: pending.orderId}});
+    if(error || !data) return; // sem confirmação — não force nada, o cliente pode tentar de novo depois
+    if(data.payment_status === 'Pago'){ clearPendingPix(slug); return; }
+    pixWaitModal({orderId: pending.orderId, total: pending.total, qrCode: pending.qrCode, qrImage: pending.qrImage, waUrl: pending.waUrl, slug});
+    toast('Você tinha um pagamento Pix em andamento — retomamos aqui pra você não perder o pedido.', 'info');
+  }catch(e){ /* sem internet/erro pontual — tentamos de novo na próxima tela */ }
+}
 function renderCartBadge(slug){
   const b = document.getElementById('cart-badge');
   if(!b) return;
@@ -1081,6 +1103,7 @@ async function viewCatalogLoading(slug, catId){
     PUBLIC_STORE = store; PUBLIC_CATS = cats; PUBLIC_PRODS = prods.filter(p=>!p.hidden && !(store.auto_hide_out_of_stock && p.stock<=0));
     dbLogEvent(store.id, 'catalog_visit', null);
     viewCatalog(slug, catId);
+    maybeResumePixWait(slug);
   }catch(e){
     mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar o catálogo</h2><p style="color:var(--text-muted);margin:10px 0 20px;">${esc(friendlyError(e))}</p></div>`);
   }
@@ -1287,6 +1310,7 @@ async function viewCart(slug){
       });
     });
     if(lines.length) renderCheckoutPaymentPanel(slug);
+    if(!lines.length) maybeResumePixWait(slug);
   }catch(e){
     mount(`<div class="wrap" style="padding:80px 0;text-align:center;"><h2>Não consegui carregar o carrinho</h2><p style="color:var(--text-muted);">${esc(friendlyError(e))}</p></div>`);
   }
@@ -1385,6 +1409,8 @@ async function doCheckoutPixAutomatico(slug){
       return;
     }
     clearCart(slug);
+    stashPendingPix(slug, {orderId, total, qrCode: charge.qr_code, qrImage: charge.qr_code_base64, waUrl});
+    pixResumeAttempted.add(slug); // já está na tela de espera, não precisa "resumir" de novo agora
     viewCart(slug);
     pixWaitModal({orderId, total, qrCode: charge.qr_code, qrImage: charge.qr_code_base64, waUrl, slug});
   }catch(e){
@@ -1421,6 +1447,7 @@ function pixWaitModal({orderId, total, qrCode, qrImage, waUrl, slug}){
       if(error || !data) return;
       if(data.payment_status === 'Pago'){
         clearInterval(pixPollInterval); pixPollInterval = null;
+        clearPendingPix(slug);
         const statusEl = $('#pix-wait-status');
         if(statusEl) statusEl.textContent = '✅ Pagamento confirmado! Redirecionando…';
         toast('Pagamento confirmado! 🎉', 'success');
