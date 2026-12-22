@@ -735,8 +735,13 @@ async function dbUploadImage(userId, file){
 }
 
 /* ---------------- AUTENTICAÇÃO ---------------- */
-async function authSignUp(email, password){
-  const {data, error} = await sb.auth.signUp({email, password});
+async function authSignUp(email, password, ctx){
+  // "ctx" diz se o cadastro foi feito na tela de lojista ou de cliente — sem isso, o link de
+  // confirmação por e-mail do Supabase sempre cai na mesma URL padrão (a home da plataforma,
+  // que é a página de "criar minha loja"), então um cliente que acabou de criar conta via
+  // carrinho confirmava o e-mail e caía bem na tela de cadastro de lojista por engano.
+  const emailRedirectTo = location.origin + location.pathname + '#/' + (ctx==='customer'?'conta/completar-cadastro':'admin/completar-cadastro');
+  const {data, error} = await sb.auth.signUp({email, password, options:{emailRedirectTo}});
   if(error) throw error;
   return data; // data.session pode vir null se a confirmação por e-mail estiver ativa
 }
@@ -2691,7 +2696,7 @@ document.addEventListener('submit', async function(e){
         const withSample = $('#sw-sample').classList.contains('on');
         if(!storeName || !ownerName || !email || pass.length<6){ toast('Preencha todos os campos (senha com 6+ caracteres).', 'error'); return; }
         setBusy(submitBtn, 'Criando conta…');
-        const {session} = await authSignUp(email, pass);
+        const {session} = await authSignUp(email, pass, 'store');
         if(session){
           SESSION = session;
           await finishStoreCreation({storeName, ownerName, email, withSample});
@@ -2753,7 +2758,7 @@ document.addEventListener('submit', async function(e){
         const pass = $('#cs2-pass').value;
         if(!name || !phone || !email || pass.length<6){ toast('Preencha todos os campos (senha com 6+ caracteres).', 'error'); return; }
         setBusy(submitBtn, 'Criando conta…');
-        const {session} = await authSignUp(email, pass);
+        const {session} = await authSignUp(email, pass, 'customer');
         if(session){
           SESSION = session;
           await finishCustomerSignup({name, phone, email});
