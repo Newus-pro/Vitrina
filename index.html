@@ -796,6 +796,10 @@ function popLoginReturn(){
   return null;
 }
 
+/* última loja que o cliente visitou — pra "Meus pedidos" conseguir oferecer um botão de volta pro catálogo certo */
+function rememberLastStore(slug){ try{ localStorage.setItem('vitrina_last_store_slug', slug); }catch(e){} }
+function getLastStore(){ try{ return localStorage.getItem('vitrina_last_store_slug'); }catch(e){ return null; } }
+
 /* ---------------- CARRINHO (por loja, local ao navegador do cliente) ---------------- */
 function cartKey(slug){ return 'vitrina_cart_'+slug; }
 function getCart(slug){ try{ return JSON.parse(localStorage.getItem(cartKey(slug))||'[]'); }catch(e){ return []; } }
@@ -1166,6 +1170,7 @@ async function viewCatalogLoading(slug, catId){
     applyBrandColors(store.primary_color, store.secondary_color);
     const [cats, prods] = await Promise.all([dbGetCategories(store.id), dbGetProducts(store.id)]);
     PUBLIC_STORE = store; PUBLIC_CATS = cats; PUBLIC_PRODS = prods.filter(p=>!p.hidden && !(store.auto_hide_out_of_stock && p.stock<=0));
+    rememberLastStore(slug);
     dbLogEvent(store.id, 'catalog_visit', null);
     viewCatalog(slug, catId);
     maybeResumePixWait(slug);
@@ -1238,6 +1243,7 @@ async function viewProduct(slug, id){
     applyBrandColors(store.primary_color, store.secondary_color);
     const [cats, prods] = await Promise.all([dbGetCategories(store.id), dbGetProducts(store.id)]);
     PUBLIC_STORE = store; PUBLIC_CATS = cats; PUBLIC_PRODS = prods.filter(p=>!p.hidden);
+    rememberLastStore(slug);
     const p = prods.find(x=>x.id===id);
     if(!p){ view404(); return; }
     dbLogEvent(store.id, 'product_view', id);
@@ -1302,6 +1308,7 @@ async function viewCart(slug){
     applyBrandColors(store.primary_color, store.secondary_color);
     const [cats, prods] = await Promise.all([dbGetCategories(store.id), dbGetProducts(store.id)]);
     PUBLIC_STORE = store; PUBLIC_CATS = cats; PUBLIC_PRODS = prods;
+    rememberLastStore(slug);
     const cart = getCart(slug);
     const lines = cart.map(l=>({line:l, p:prods.find(x=>x.id===l.id)})).filter(x=>x.p);
 
@@ -1734,7 +1741,9 @@ async function viewCustomerAccount(){
     sb.functions.invoke('link-customer-orders', {body:{}}).catch(()=>{}); // vincula de novo em segundo plano (pedidos antigos que ainda não tinham sido linkados)
     const orders = await dbGetMyOrders(SESSION.user.id);
     CUSTOMER_ORDERS = orders;
+    const lastSlug = getLastStore();
     mount(`<main class="wrap" style="padding:28px 0 60px;max-width:760px;">
+      <a class="btn btn-outline btn-sm" style="margin-bottom:16px;" href="${lastSlug?('#/loja/'+esc(lastSlug)):'#/'}">${lastSlug?'← Voltar ao catálogo':'← Voltar ao início'}</a>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:10px;">
         <div>
           <h2 style="margin:0;">Meus pedidos</h2>
