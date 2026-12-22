@@ -1370,6 +1370,11 @@ async function viewCart(slug){
             <div id="ck-payment-panel"></div>
             <div class="field-group"><label for="ck-notes">Observações (opcional)</label><textarea id="ck-notes" placeholder="Ex.: horário preferido, embalagem para presente…"></textarea></div>
             <button class="btn btn-primary btn-block" style="margin-top:18px;" data-action="checkout-whatsapp" data-slug="${slug}">💬 Finalizar pedido pelo WhatsApp</button>
+            ` : SESSION ? `
+            <div class="card" style="padding:14px 16px;margin:14px 0 4px;background:var(--surface-alt);border-color:transparent;">
+              <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:12px;">🔒 Falta só completar seu cadastro de cliente (nome e WhatsApp) pra finalizar a compra.</p>
+              <a class="btn btn-primary btn-block" data-action="goto-login-from-cart" data-slug="${slug}" href="#/conta/completar-cadastro">Completar cadastro</a>
+            </div>
             ` : `
             <div class="card" style="padding:14px 16px;margin:14px 0 4px;background:var(--surface-alt);border-color:transparent;">
               <p style="font-size:.85rem;color:var(--text-muted);margin-bottom:12px;">🔒 Pra finalizar a compra, entre ou crie sua conta — é rapidinho, e você também passa a ver todos os seus pedidos (de qualquer loja da Vitrina) em "Meus pedidos".</p>
@@ -1423,7 +1428,7 @@ function renderCheckoutPaymentPanel(slug){
 }
 
 async function doCheckout(slug){
-  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate('/conta/entrar'); return; }
+  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate(SESSION ? '/conta/completar-cadastro' : '/conta/entrar'); return; }
   const store = PUBLIC_STORE;
   const prods = PUBLIC_PRODS;
   const cart = getCart(slug);
@@ -1453,7 +1458,7 @@ async function doCheckout(slug){
 }
 
 async function doCheckoutPixAutomatico(slug){
-  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate('/conta/entrar'); return; }
+  if(!SESSION || !MY_CUSTOMER){ rememberLoginReturn('/loja/'+slug+'/carrinho'); toast('Entre ou crie sua conta para finalizar a compra.', 'error'); navigate(SESSION ? '/conta/completar-cadastro' : '/conta/entrar'); return; }
   const store = PUBLIC_STORE;
   const prods = PUBLIC_PRODS;
   const cart = getCart(slug);
@@ -2726,12 +2731,18 @@ document.addEventListener('submit', async function(e){
       }
       case 'form-customer-login': {
         setBusy(submitBtn, 'Entrando…');
+        // Se o cliente veio parar aqui porque foi barrado no carrinho de alguma loja (ver
+        // rememberLoginReturn), a intenção dele é voltar pra lá e continuar comprando — isso
+        // vale mesmo que essa mesma conta também seja dona de uma loja (ex.: o próprio lojista
+        // testando a compra). Só manda direto pro painel admin quando NÃO havia essa intenção.
+        let pendingReturn = null;
+        try{ pendingReturn = localStorage.getItem('vitrina_login_return'); }catch(e){}
         const {session} = await authSignIn($('#cl-email').value.trim(), $('#cl-pass').value);
         SESSION = session;
         MY_STORE = await dbGetMyStore(session.user.id).catch(()=>null);
-        if(MY_STORE){ toast('Bem-vindo(a) de volta!', 'success'); navigate('/admin/dashboard'); break; }
         MY_CUSTOMER = await dbGetCustomerProfile(session.user.id).catch(()=>null);
         toast('Bem-vindo(a) de volta!', 'success');
+        if(!pendingReturn && MY_STORE){ navigate('/admin/dashboard'); break; }
         navigate(MY_CUSTOMER ? (popLoginReturn()||'/conta') : '/conta/completar-cadastro');
         break;
       }
